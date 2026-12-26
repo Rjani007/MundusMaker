@@ -70,7 +70,7 @@
 .creator-facts dt { color: var(--muted); }.creator-facts dd { margin: 0; font-weight: 600; }
 .creator-footer { position: sticky; bottom: 0; background: var(--bg); padding: 15px 0; z-index: 1; }
 .creator-footer [role=status] { flex: 1; max-width: 220px; font-size: 11px; }
-.creator-error { margin-top: 10px; }.creator-error[hidden] { display: none; }
+.creator-error { flex: 1 0 100%; margin: 0; }.creator-error[hidden] { display: none; }
 .creator-field { display: flex; flex-direction: column; gap: 5px; margin: 8px 0; min-width: 0; }
 .creator-field > input:not([type=checkbox]), .creator-field > select, .creator-field > textarea { width: 100%; min-height: 38px; }
 .creator-field > span { color: var(--muted); }

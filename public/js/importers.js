@@ -105,39 +105,35 @@ const ALIGN_NAMES = {
   U: 'unaligned', A: 'any alignment', NX: 'neutral', NY: 'neutral',
 };
 
+// What a reader sees of "{@tag one|two|three}": the third part for most tags
+// ("{@item torch|XPHB|torches}"), and another one for these.
+const SHOWN_PART = { filter: 0, card: 0, deity: 0, book: 0, adventure: 0, '5etools': 0, link: 0, color: 0, tip: 0, note: 0, quickref: 4, subclass: 4, classFeature: 5, subclassFeature: 7 };
+const ATTACKS = { mw: 'Melee Weapon Attack:', rw: 'Ranged Weapon Attack:', 'mw,rw': 'Melee or Ranged Weapon Attack:', ms: 'Melee Spell Attack:', rs: 'Ranged Spell Attack:', 'ms,rs': 'Melee or Ranged Spell Attack:' };
+const TAG_TEXT = {
+  // the 2024 wording
+  atkr: (kind) => `${ATTACK_NAMES[kind] || ATTACK_NAMES['m,r']} Attack Roll:`,
+  hitYourSpellAttack: () => 'your spell attack modifier', dcYourSpellSave: () => 'your spell save DC',
+  actSave: (ability) => `${SAVE_NAMES[ability] || ability} Saving Throw:`,
+  actSaveFail: (nth) => `${nth ? (nth === '1' ? 'First ' : 'Second ') : ''}Failure:`, actSaveFailBy: (n) => `Failure by ${n} or More:`,
+  actSaveSuccess: () => 'Success:', actSaveSuccessOrFail: () => 'Failure or Success:',
+  actTrigger: () => 'Trigger:', actResponse: (kind) => (kind === 'd' ? 'Response: ' : 'Response:'), hom: () => 'Hit or Miss: ',
+  atk: (kind) => ATTACKS[kind] || ATTACKS.mw, h: () => 'Hit: ',
+  hit: (v) => (v.startsWith('-') ? v : `+${v}`), dc: (v) => `DC ${v}`,
+  recharge: (from, how) => { const text = `Recharge ${from && from !== '6' ? `${from}–6` : '6'}`; return how === 'm' ? text : `(${text})`; },
+  chance: (n, shown) => shown || `${n} percent`,
+};
+// A formula with words in it, "(summonSpellLevel - 4)d4 + 3", has a readable form beside it.
+for (const tag of ['dice', 'damage']) TAG_TEXT[tag] = (roll, shown) => (shown && /[a-z]{3}/i.test(roll) ? shown : roll);
+
 /** Strip 5etools {@tag ...} markup down to readable text. */
 export function clean5eTags(s) {
-  return String(s)
-    // the 2024 wording
-    .replace(/\{@atkr ([^}]*)\}/g, (_, kind) => `${ATTACK_NAMES[kind] || ATTACK_NAMES['m,r']} Attack Roll:`)
-    .replace(/\{@hitYourSpellAttack[^}]*\}/g, 'your spell attack modifier')
-    .replace(/\{@actSave (\w+)\}/g, (_, ability) => `${SAVE_NAMES[ability] || ability} Saving Throw:`)
-    .replace(/\{@actSaveFail( \d)?\}/g, (_, nth) => `${nth ? (nth.trim() === '1' ? 'First ' : 'Second ') : ''}Failure:`)
-    .replace(/\{@actSaveFailBy (\d+)\}/g, 'Failure by $1 or More:')
-    .replace(/\{@actSaveSuccessOrFail\}/g, 'Failure or Success:')
-    .replace(/\{@actSaveSuccess\}/g, 'Success:')
-    .replace(/\{@actTrigger\}/g, 'Trigger:')
-    .replace(/\{@actResponse d\}/g, 'Response: ')
-    .replace(/\{@actResponse\}/g, 'Response:')
-    .replace(/\{@hom\}/g, 'Hit or Miss: ')
-    .replace(/\{@atk mw,rw\}/g, 'Melee or Ranged Weapon Attack:')
-    .replace(/\{@atk mw?\}/g, 'Melee Weapon Attack:')
-    .replace(/\{@atk rw\}/g, 'Ranged Weapon Attack:')
-    .replace(/\{@atk ms\}/g, 'Melee Spell Attack:')
-    .replace(/\{@atk rs\}/g, 'Ranged Spell Attack:')
-    .replace(/\{@atk ms,rs\}/g, 'Melee or Ranged Spell Attack:')
-    .replace(/\{@h\}/g, 'Hit: ')
-    .replace(/\{@hit ([^}|]+)[^}]*\}/g, (_, v) => (String(v).startsWith('-') ? v : '+' + v))
-    .replace(/\{@dc ([^}|]+)[^}]*\}/g, 'DC $1')
-    .replace(/\{@recharge (\d)\}/g, '(Recharge $1–6)')
-    .replace(/\{@recharge\}/g, '(Recharge 6)')
-    .replace(/\{@(?:damage|dice) ([^}|]+)[^}]*\}/g, '$1')
-    // generic {@tag text|source|display} → display if present, else text
-    .replace(/\{@\w+ ([^}]+)\}/g, (_, inner) => {
-      const parts = inner.split('|');
-      return parts[2] || parts[0];
-    })
-    .replace(/\{@\w+\}/g, '');
+  let text = String(s);
+  // Tags sit inside one another: "{@i {@spell Light|XPHB}}". The inner one is read first.
+  for (let depth = 0; depth < 6 && text.includes('{@'); depth++) text = text.replace(/\{@(\w+)(?: ([^{}]*))?\}/g, (_, tag, inner = '') => {
+    const parts = inner.split('|');
+    return TAG_TEXT[tag] ? TAG_TEXT[tag](parts[0].trim(), parts[1]) : parts[SHOWN_PART[tag] ?? 2] || parts[0];
+  });
+  return text;
 }
 
 function joinEntries(entries) {
@@ -233,14 +229,14 @@ export function speedText(speed) {
 /** Convert one 5etools monster entry into a MundusMaker statblock. */
 export function monsterToStat(mon) {
   const size = (mon.size || []).map((s) => SIZE_NAMES[s] || s).join(' or ') || 'Medium';
-  const hp = mon.hp?.special ? String(mon.hp.special)
+  const hp = mon.hp?.special ? clean5eTags(mon.hp.special)
     : `${mon.hp?.average ?? '?'}${mon.hp?.formula ? ` (${mon.hp.formula})` : ''}`;
 
   const cr = typeof mon.cr === 'object' ? (mon.cr?.cr || '0') : String(mon.cr ?? '0');
   const vitals = [], initiative = monsterInitiative(mon, cr);
   if (initiative != null) vitals.push({ k: 'Initiative', v: `${initiative < 0 ? '' : '+'}${initiative} (${10 + initiative})` });
   if (mon.save) vitals.push({ k: 'Saving Throws', v: Object.entries(mon.save).map(([k, v]) => `${k.toUpperCase()} ${v}`).join(', ') });
-  if (mon.skill) vitals.push({ k: 'Skills', v: Object.entries(mon.skill).filter(([, v]) => typeof v === 'string').map(([k, v]) => `${k[0].toUpperCase()}${k.slice(1)} ${v}`).join(', ') });
+  if (mon.skill) vitals.push({ k: 'Skills', v: Object.entries(mon.skill).filter(([, v]) => typeof v === 'string').map(([k, v]) => `${k[0].toUpperCase()}${k.slice(1)} ${clean5eTags(v)}`).join(', ') });
   if (mon.vulnerable) vitals.push({ k: 'Damage Vulnerabilities', v: listish(mon.vulnerable) });
   if (mon.resist) vitals.push({ k: 'Damage Resistances', v: listish(mon.resist) });
   if (mon.immune) vitals.push({ k: 'Damage Immunities', v: listish(mon.immune) });
@@ -349,21 +345,57 @@ export function normalizeSpell(s) {
     duration: durStr,
     concentration: !!dur?.concentration,
     classes: (s.classes?.fromClassList || []).map((c) => c.name),
-    text: joinEntriesBlocks(s.entries),
-    higherLevel: s.entriesHigherLevel ? joinEntriesBlocks(s.entriesHigherLevel) : '',
+    // on no class's list, but on these subclasses' own
+    subclasses: (s.classes?.fromSubclass || []).map((c) => c.subclass?.name).filter(Boolean),
+    text: packText(s.entries),
+    higherLevel: s.entriesHigherLevel ? packText(s.entriesHigherLevel) : '',
     source: s.source || '',
   };
 }
 
-/** Like joinEntries but keeps paragraph breaks — for spell/item body text. */
-function joinEntriesBlocks(entries) {
-  const out = [];
-  for (const e of entries || []) {
-    if (typeof e === 'string') out.push(clean5eTags(e));
-    else if (e?.items) out.push(e.items.map((i) => `• ${listItem(i)}`).join('\n'));
-    else if (e?.entries) out.push((e.name ? `**${clean5eTags(e.name)}.** ` : '') + joinEntriesBlocks(e.entries));
+/** A run-in heading: "Rage." but "Utilize:". */
+const runIn = (name) => { const s = clean5eTags(name).trim(); return /[.:!?]$/.test(s) ? s : `${s}.`; };
+const LISTED = /^(?:[^\n]{0,80}\n)?• /, ENDS_LISTED = /(?:^|\n)• [^\n]*$/;
+
+/**
+ * A pack's `entries` as plain text, the way the bundled SRD text reads:
+ * paragraphs, "Name. …" for run-in headings, "• …" for lists and table rows.
+ * Features another one only points at are rows of their own and left out.
+ */
+export function packText(entries, depth = 0) {
+  const parts = [], refs = [];
+  for (const e of [entries ?? []].flat()) {
+    const ref = /^ref(?:Optionalfeature|Feat)$/.test(e?.type) && (e.optionalfeature || e.feat);
+    if (ref) refs.push(titleOf(ref)); else parts.push(entryText(e, depth));
   }
-  return out.join('\n\n');
+  if (refs.length) parts.push(`${refs.join(', ')}.`);
+  // Sentences run on inside a paragraph; list and table rows keep their own lines.
+  return parts.filter(Boolean).reduce((out, part) => (!out ? part : `${out}${!depth ? '\n\n' : LISTED.test(part) || ENDS_LISTED.test(out) ? '\n' : ' '}${part}`), '');
+}
+const titleOf = (ref) => { const parts = String(ref).split('|'); return parts[2] || parts[0]; };
+
+function entryText(e, depth) {
+  if (!e || typeof e !== 'object') return clean5eTags(e ?? '');
+  const kind = e.type || '', bullet = (text) => (!text || text.startsWith('• ') ? text : `• ${text}`);
+  if (kind === 'list') return (e.items || []).map((i) => bullet(entryText(i, depth + 1))).filter(Boolean).join('\n');
+  if (kind === 'table') return tableText(e, depth);
+  if (kind === 'tableGroup') return packText(e.tables, depth);
+  if (kind === 'abilityDc' || kind === 'abilityAttackMod') {
+    const bonus = `your Proficiency Bonus + your ${either((e.attributes || []).map((a) => SAVE_NAMES[a] || `${a} ability`))} modifier`;
+    return kind === 'abilityDc' ? `${e.name} save DC = 8 + ${bonus}` : `${e.name} attack modifier = ${bonus}`;
+  }
+  if (/^(?:ref|image|gallery|statblock|hr$)/.test(kind)) return '';
+  const inner = packText(e.entries ?? e.items ?? e.entry, e.name ? depth + 1 : depth);
+  return e.name ? `${runIn(e.name)}${inner.startsWith('• ') ? '\n' : ' '}${inner}`.trim() : inner;
+}
+
+/** A table as one line for each row: "• Black: Acid", "• 01–10: Aberrations". */
+function tableText(t, depth) {
+  const rows = (t.rows || []).map((r) => (Array.isArray(r) ? r : r?.row || [])), pad = (n) => String(n === 100 && rows.length > 2 ? '00' : n).padStart(2, '0');
+  const cell = (c) => (c?.roll ? (c.roll.exact != null ? pad(c.roll.exact) : `${pad(c.roll.min)}–${pad(c.roll.max)}`) : packText([c?.entry ?? c ?? ''], depth + 1));
+  const heads = (t.colLabels || t.colLabelRows?.at(-1) || []).map(cell), caption = t.caption ? clean5eTags(t.caption) : '', columns = heads.length === 2 ? heads.join(': ') : '';
+  return [caption && columns ? `${caption} (${columns})` : caption || columns, ...rows.map((r) => r.map(cell)).map((r) => (r.length < 3 ? `• ${r.join(': ')}`
+    : `• ${r[0]}: ${r.slice(1).map((c, i) => [heads[i + 1], c].filter(Boolean).join(' ')).join('; ')}`))].filter(Boolean).join('\n');
 }
 
 const spellLevelStr = (lvl) => lvl === 0 ? 'Cantrip' : `Level ${lvl}`;
@@ -384,10 +416,24 @@ export function spellToEntity(sp, newEntity) {
   e.blocks = [
     sp.components ? { id: uid(), kind: 'text', text: `*Components:* ${sp.components}`, secret: false } : null,
     { id: uid(), kind: 'text', text: sp.text || '', secret: false },
-    sp.higherLevel ? { id: uid(), kind: 'text', text: `**At higher levels.** ${sp.higherLevel}`, secret: false } : null,
+    // The text brings its own heading: "Using a Higher-Level Spell Slot.", "Cantrip Upgrade."
+    sp.higherLevel ? { id: uid(), kind: 'text', text: sp.higherLevel.replace(/^[^.\n]{3,40}\.(?= )/, '**$&**'), secret: false } : null,
   ].filter(Boolean);
   return e;
 }
+
+const ITEM_TYPES = {
+  M: 'melee weapon', R: 'ranged weapon', A: 'ammunition', AF: 'ammunition', LA: 'light armor',
+  MA: 'medium armor', HA: 'heavy armor', S: 'shield', G: 'adventuring gear', EXP: 'explosive',
+  P: 'potion', SC: 'scroll', RD: 'rod', RG: 'ring', WD: 'wand', ST: 'staff', SCF: 'spellcasting focus',
+  T: 'tools', AT: "artisan's tools", GS: 'gaming set', INS: 'musical instrument', FD: 'food and drink',
+  MNT: 'mount', TAH: 'tack and harness', VEH: 'vehicle', SHP: 'vehicle', AIR: 'vehicle', SPC: 'vehicle',
+  TG: 'trade good', TB: 'trade bar', $: 'treasure', $A: 'treasure', $C: 'treasure', $G: 'treasure', OTH: 'other',
+};
+const DAMAGE_TYPES = {
+  B: 'bludgeoning', P: 'piercing', S: 'slashing', A: 'acid', C: 'cold', F: 'fire', O: 'force', L: 'lightning',
+  N: 'necrotic', I: 'poison', Y: 'psychic', R: 'radiant', T: 'thunder',
+};
 
 /** Normalize an item — raw 5etools shape OR a bundled srd52 row, everyday
  *  (equipment.json, with a category) or magic (magicitems.json, with a kind). */
@@ -404,22 +450,17 @@ export function normalizeItem(it) {
     };
   }
   const costStr = !it.value ? '' : it.value >= 100 ? `${it.value / 100} gp` : it.value >= 10 ? `${it.value / 10} sp` : `${it.value} cp`;
-  const TYPE_NAMES = {
-    M: 'melee weapon', R: 'ranged weapon', A: 'ammunition', LA: 'light armor',
-    MA: 'medium armor', HA: 'heavy armor', S: 'shield', G: 'adventuring gear',
-    P: 'potion', SC: 'scroll', RD: 'rod', RG: 'ring', WD: 'wand', ST: 'staff', T: 'tools',
-  };
   const rawType = String(it.type || '').split('|')[0];
   return {
     name: it.name,
-    kind: it.wondrous ? 'wondrous item' : TYPE_NAMES[rawType] || rawType || 'item',
+    kind: it.wondrous ? 'wondrous item' : ITEM_TYPES[rawType] || rawType || (/\bstaff\b/i.test(it.name) ? 'staff' : 'item'),
     rarity: it.rarity && it.rarity !== 'none' ? it.rarity : '',
     attune: it.reqAttune === true ? 'requires attunement' : typeof it.reqAttune === 'string' ? `requires attunement ${clean5eTags(it.reqAttune)}` : '',
     cost: costStr,
     weight: it.weight || 0,
-    damage: it.dmg1 ? `${it.dmg1} ${({ B: 'bludgeoning', P: 'piercing', S: 'slashing' })[it.dmgType] || ''}`.trim() : '',
+    damage: it.dmg1 ? `${clean5eTags(it.dmg1)} ${DAMAGE_TYPES[it.dmgType] || ''}`.trim() : '',
     ac: it.ac,
-    text: joinEntriesBlocks(it.entries),
+    text: packText(it.entries),
     source: it.source || '',
     properties: (it.property || []).map((p) => String(typeof p === 'string' ? p : p?.uid || '').split('|')[0]).filter(Boolean),
     mastery: (it.mastery || []).map((m) => String(typeof m === 'string' ? m : m?.uid || '').split('|')[0]).filter(Boolean),

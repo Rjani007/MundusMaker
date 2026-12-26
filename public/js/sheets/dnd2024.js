@@ -4,7 +4,7 @@
 import { levelUpPanel, choicesPanel } from './dndlevelup.js';
 import { el, esc } from '../util.js';
 import { api } from '../api.js';
-import { normalizeSpell, normalizeItem } from '../importers.js';
+import { addPacks } from './dndpacks.js';
 import { linkDice } from '../render.js';
 import {
   boxesHtml, rollBtn, kvHtml, sectionHtml,
@@ -42,110 +42,15 @@ export async function loadData() {
   };
 }
 
-// Bundled classes win name clashes; the creator and advancement also read
-// the user's local packs through loadCreatorData().
-const lower = (s) => String(s || '').trim().toLowerCase();
-
-function clean5eText(s) {
-  return String(s || '')
-    .replace(/\{@(?:dice|damage) ([^}|]+)(?:\|[^}]*)?}/g, '$1')
-    .replace(/\{@(?:spell|item|creature|condition|skill|action|sense|status|classFeature|subclassFeature) ([^}|]+)(?:\|[^}]*)?}/g, '$1')
-    .replace(/\{@(?:b|i) ([^}]+)}/g, '$1')
-    .replace(/\{@[^ ]+ ([^}|]+)(?:\|[^}]*)?}/g, '$1');
-}
-
-function entriesText(value) {
-  if (typeof value === 'string') return clean5eText(value);
-  if (Array.isArray(value)) return value.map(entriesText).filter(Boolean).join('\n\n');
-  if (!value || typeof value !== 'object') return '';
-  if (value.type === 'table') {
-    const rows = (value.rows || []).map((row) => (row || []).map(entriesText).join(' | ')).join('\n');
-    return [value.caption, rows].filter(Boolean).join('\n');
-  }
-  const body = entriesText(value.entries || value.items || value.entry);
-  return [value.name ? `${clean5eText(value.name)}.` : '', body].filter(Boolean).join(' ');
-}
-
-function importedClassName(feature) {
-  return feature?.className || feature?.class?.name || '';
-}
-
 // ---------- creator data: bundled SRD + the user's imported library (1.2) ----------
-
-const CAP = (s) => String(s || '').replace(/\b\w/g, (ch) => ch.toUpperCase());
-// 5etools writes skills lowercase; match ours by name ("sleight of hand" must
-// land on "Sleight of Hand", which plain CAP would miss)
-const canonSkill = (s) => SKILLS.map(([n]) => n).find((n) => lower(n) === lower(s)) || CAP(s);
-const SIZE_WORDS = { T: 'Tiny', S: 'Small', M: 'Medium', L: 'Large' };
-
-function normalizeImportedSpecies(raw, packName) {
-  if (!raw?.name) return null;
-  return {
-    name: clean5eText(raw.name),
-    size: (Array.isArray(raw.size) ? raw.size : ['M']).map((s) => SIZE_WORDS[s] || s).join(' or '),
-    speed: typeof raw.speed === 'number' ? raw.speed : raw.speed?.walk || 30,
-    darkvision: raw.darkvision || 0,
-    traits: (raw.entries || []).filter((e) => e?.name)
-      .map((e) => ({ name: clean5eText(e.name), text: entriesText(e.entries) })),
-    _pack: packName, _source: raw.source || '',
-  };
-}
-
-function normalizeImportedBackground(raw, packName) {
-  if (!raw?.name) return null;
-  const abilities = [...new Set((raw.ability || [])
-    .flatMap((a) => a.choose?.weighted?.from || a.choose?.from || Object.keys(a).filter((k) => k !== 'choose')))]
-    .filter((a) => ABILITIES.includes(a));
-  return {
-    name: clean5eText(raw.name),
-    // 2014-era backgrounds declare no ability bonuses; the wizard then offers all six
-    abilities,
-    skills: (raw.skillProficiencies || []).flatMap((s) => Object.keys(s).filter((k) => k !== 'choose' && k !== 'any')).map(canonSkill),
-    tool: (raw.toolProficiencies || []).flatMap((t) => Object.keys(t)).join(', '),
-    feat: (raw.feats || []).flatMap((f) => Object.keys(f)).map((f) => CAP(f.split('|')[0])).join(', '),
-    equipment: entriesText((raw.entries || []).filter((e) => /equipment/i.test(e?.name || ''))),
-    text: entriesText((raw.entries || []).filter((e) => !e?.name || !/equipment/i.test(e.name))).slice(0, 400),
-    skillChoices: (raw.skillProficiencies || []).flatMap(s => s.choose ? [s.choose] : s.any ? [{ count: s.any, from: SKILLS.map(([n]) => n) }] : []),
-    _pack: packName, _source: raw.source || '',
-  };
-}
-
-function normalizeImportedCreatorClass(raw, pack, packName) {
-  if (!raw?.name) return null;
-  const skillSpec = raw.startingProficiencies?.skills?.[0] || {};
-  const skills = skillSpec.choose || {};
-  const from = (skills.from || []).map(canonSkill).filter((n) => SKILLS.some(([sk]) => sk === n));
-  const features = (pack.classFeature || [])
-    .filter((f) => lower(importedClassName(f)) === lower(raw.name) && (!f.classSource || !raw.source || f.classSource === raw.source))
-    .map((f) => ({ level: Number(f.level), name: clean5eText(f.name), text: entriesText(f.entries) }));
-  return {
-    name: clean5eText(raw.name),
-    hitDie: Number(raw.hd?.faces || 8),
-    saves: (raw.proficiency || []).filter((a) => ABILITIES.includes(a)),
-    armor: (raw.startingProficiencies?.armor || []).map(x => clean5eText(typeof x === 'string' ? x : x.full || '')),
-    weapons: (raw.startingProficiencies?.weapons || []).map(x => clean5eText(typeof x === 'string' ? x : x.full || '')),
-    tools: (raw.startingProficiencies?.tools || []).map(x => clean5eText(typeof x === 'string' ? x : x.full || '')),
-    skills: { choose: skillSpec.any || skills.count || 2, from: from.length ? from : SKILLS.map(([n]) => n) },
-    primaryAbility: [...new Set((raw.primaryAbility || []).flatMap(a => typeof a === 'string' ? [a] : Object.keys(a)))].filter(a => ABILITIES.includes(a)),
-    progression: raw,
-    startingEquipment: entriesText(raw.startingEquipment?.entries || raw.startingEquipment?.default || []),
-    spellcasting: raw.spellcastingAbility
-      ? { ability: raw.spellcastingAbility, progression: raw.casterProgression || 'full' } : null,
-    features,
-    subclass: null,
-    subclasses: [],
-    _pack: packName, _source: raw.source || '',
-  };
-}
 
 let creatorCache = null;
 export function invalidateCreatorData() { creatorCache = null; }
 
 /**
- * What the creation wizard sees: bundled SRD 5.2 plus everything
- * creation-shaped from the user's imported library packs. Bundled entries win
- * on a name clash; imported subclasses attach as extra options on any
- * matching class (including the bundled ones).
+ * What the creation wizard and the level-up panel see: bundled SRD 5.2 plus
+ * everything creation-shaped from the user's imported library packs, which
+ * dndpacks.js adds to it.
  */
 export async function loadCreatorData() {
   if (creatorCache) return creatorCache;
@@ -173,63 +78,9 @@ export async function loadCreatorData() {
     }))).filter(Boolean);
   } catch { merged.warnings.push('The local Library could not be read. Bundled SRD choices are still available.'); }
 
-  const seen = (arr) => new Set(arr.map((x) => lower(x.name)));
-  const classNames = seen(merged.classes);
-  const speciesNames = seen(merged.species);
-  const bgNames = seen(merged.backgrounds);
-  const featNames = seen(merged.feats);
-  const spellNames = seen(merged.spells);
-  const equipmentNames = seen(merged.equipment);
-
-  const pendingSubclasses = [];
-  for (const { meta, pack } of packs) {
-    const packName = meta.name || 'Imported pack';
-    for (const raw of pack.class || []) {
-      if (classNames.has(lower(raw.name))) continue;
-      const norm = normalizeImportedCreatorClass(raw, pack, packName);
-      if (norm) { merged.classes.push(norm); classNames.add(lower(norm.name)); }
-    }
-    for (const sub of pack.subclass || []) {
-      if (sub?.name && sub.className) pendingSubclasses.push({ sub, packName, pack });
-    }
-    for (const raw of pack.race || []) {
-      if (!raw?.name || speciesNames.has(lower(raw.name))) continue;
-      const norm = normalizeImportedSpecies(raw, packName);
-      if (norm) { merged.species.push(norm); speciesNames.add(lower(norm.name)); }
-    }
-    for (const raw of pack.background || []) {
-      if (!raw?.name || bgNames.has(lower(raw.name))) continue;
-      const norm = normalizeImportedBackground(raw, packName);
-      if (norm) { merged.backgrounds.push(norm); bgNames.add(lower(norm.name)); }
-    }
-    for (const raw of pack.feat || []) {
-      if (!raw?.name || featNames.has(lower(raw.name))) continue;
-      merged.feats.push({ name: clean5eText(raw.name), category: ({ O: 'Origin', G: 'General', FS: 'Fighting Style', EB: 'Epic Boon' })[raw.category] || String(raw.category || ''),
-        text: entriesText(raw.entries), prerequisite: raw.prerequisite, ability: raw.ability, repeatable: raw.repeatable, _pack: packName, _source: raw.source || '' });
-      featNames.add(lower(raw.name));
-    }
-    for (const raw of pack.spell || []) {
-      if (!raw?.name || spellNames.has(lower(raw.name))) continue;
-      merged.spells.push({ ...normalizeSpell(raw), _pack: packName, _source: raw.source || '' });
-      spellNames.add(lower(raw.name));
-    }
-    for (const raw of pack.item || []) {
-      if (!raw?.name || equipmentNames.has(lower(raw.name))) continue;
-      merged.equipment.push({ ...normalizeItem(raw), properties: raw.property || [], mastery: raw.mastery || [], weaponCategory: raw.weaponCategory || '', _pack: packName, _source: raw.source || '' });
-      equipmentNames.add(lower(raw.name));
-    }
-  }
-  for (const { sub, packName, pack } of pendingSubclasses) {
-    const target = merged.classes.find((c) => lower(c.name) === lower(sub.className));
-    if (!target || target.subclasses.some((x) => lower(x.name) === lower(sub.name))) continue;
-    target.subclasses.push({ name: clean5eText(sub.name), _pack: packName, _source: sub.source || '', additionalSpells: sub.additionalSpells,
-      features: (pack.subclassFeature || []).filter(f => lower(f.className) === lower(sub.className)
-        && [lower(sub.shortName), lower(sub.name)].includes(lower(f.subclassShortName || f.subclassName))
-        && (!f.subclassSource || !sub.source || f.subclassSource === sub.source))
-        .map(f => ({ name: clean5eText(f.name), level: Number(f.level), text: entriesText(f.entries) })) });
-  }
-  merged.species.sort((a, b) => a.name.localeCompare(b.name));
-  merged.backgrounds.sort((a, b) => a.name.localeCompare(b.name));
+  addPacks(merged, packs.map(({ meta, pack }) => ({ name: meta.name || 'Imported pack', data: pack })));
+  const old = packs.filter(({ meta }) => meta.download && !(meta.format >= 2)).map(({ meta }) => meta.name);
+  if (old.length) merged.warnings.push(`${old.join(' and ')} came from an older download. Download ${old.length > 1 ? 'them' : 'it'} again in the Library to get starting gear, spell lists and subclass spells right.`);
   creatorCache = merged;
   return merged;
 }
@@ -240,7 +91,7 @@ export const wizardData = loadCreatorData;
 // ---------- rules constants ----------
 
 export { ABILITIES, SKILLS, mod, profBonus, defaults } from './dndrules.js';
-import { ABILITIES, ABILITY_NAMES, SKILLS, mod, profBonus, defaults, fmtMod, passivePerception, skillBonus, attackBonus, usesText } from './dndrules.js';
+import { ABILITIES, ABILITY_NAMES, SKILLS, canonSkill, mod, profBonus, defaults, fmtMod, passivePerception, skillBonus, attackBonus, usesText } from './dndrules.js';
 
 export function summary(data) {
   const d = data || defaults();

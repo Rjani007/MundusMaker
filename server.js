@@ -24,7 +24,7 @@ const util = require('util');
 const { exec } = require('child_process');
 const upgrade = require('./scripts/upgrade');
 const folderBackup = require('./scripts/folderbackup');
-const { download5etools } = require('./scripts/fetch-5etools');
+const { download5etools, completeRows } = require('./scripts/fetch-5etools');
 const updates = require('./scripts/updates');
 const sheetDownload = require('./scripts/sheetdownload');
 const { atomicWrite, revision, readVersion } = require('./scripts/storage');
@@ -983,23 +983,30 @@ const PACK_KEEP = {
     'vulnerable', 'resist', 'immune', 'conditionImmune',
     'trait', 'action', 'bonus', 'reaction', 'legendary', 'spellcasting', 'source'],
   spell: ['name', 'level', 'school', 'time', 'range', 'components', 'duration',
-    'entries', 'entriesHigherLevel', 'meta', 'classes', 'source'],
+    'entries', 'entriesHigherLevel', 'meta', 'classes', 'source', 'reprintedAs'],
   item: ['name', 'type', 'rarity', 'value', 'weight', 'reqAttune', 'wondrous',
     'entries', 'dmg1', 'dmg2', 'dmgType', 'property', 'ac', 'source', 'mastery', 'weaponCategory',
-    'range', 'strength', 'stealth', 'bonusWeapon', 'bonusAc'],
-  // proficiency/startingProficiencies/startingEquipment/casterProgression feed
-  // the character creator (1.2) — packs downloaded before then lack them and
-  // simply need re-downloading to become creator-usable
-  class: ['name', 'source', 'hd', 'classFeatures', 'subclasses', 'spellcastingAbility',
+    'range', 'strength', 'stealth', 'bonusWeapon', 'bonusAc', 'edition', 'reprintedAs'],
+  // What the character creator reads (sheets/dndpacks.js): names, numbers and
+  // lists beside each row's own text. `edition` and `reprintedAs` say which
+  // rules a row is for and what replaced it. Packs from before a field was kept
+  // (PACK_FORMAT) need downloading again.
+  class: ['name', 'source', 'edition', 'reprintedAs', 'hd', 'classFeatures', 'subclasses', 'spellcastingAbility',
     'proficiency', 'startingProficiencies', 'startingEquipment', 'casterProgression',
-    'cantripProgression', 'primaryAbility', 'preparedSpellsProgression', 'spellsKnownProgression', 'classTableGroups'],
+    'cantripProgression', 'primaryAbility', 'preparedSpells', 'preparedSpellsProgression', 'spellsKnownProgression', 'classTableGroups',
+    'additionalSpells', 'optionalfeatureProgression', 'itemMasteriesProgression'],
   classFeature: ['name', 'source', 'className', 'classSource', 'level', 'entries'],
-  subclass: ['name', 'shortName', 'source', 'className', 'classSource', 'subclassFeatures', 'additionalSpells'],
+  subclass: ['name', 'shortName', 'source', 'edition', 'reprintedAs', 'className', 'classSource', 'subclassFeatures', 'additionalSpells',
+    'spellcastingAbility', 'casterProgression', 'cantripProgression', 'preparedSpellsProgression', 'spellsKnownProgression', 'subclassTableGroups', 'optionalfeatureProgression'],
   subclassFeature: ['name', 'source', 'className', 'classSource', 'subclassShortName', 'subclassSource', 'level', 'entries'],
-  race: ['name', 'source', 'size', 'speed', 'darkvision', 'entries', 'ability'],
-  background: ['name', 'source', 'ability', 'skillProficiencies', 'toolProficiencies', 'feats', 'entries'],
-  feat: ['name', 'source', 'category', 'prerequisite', 'entries', 'ability', 'repeatable'],
+  race: ['name', 'source', 'edition', 'reprintedAs', 'size', 'speed', 'darkvision', 'entries', 'ability', 'traitTags', 'skillProficiencies', 'toolProficiencies', 'additionalSpells'],
+  background: ['name', 'source', 'edition', 'reprintedAs', 'ability', 'skillProficiencies', 'toolProficiencies', 'feats', 'entries'],
+  feat: ['name', 'source', 'reprintedAs', 'category', 'prerequisite', 'entries', 'ability', 'repeatable', 'additionalSpells', 'expertise',
+    'skillProficiencies', 'toolProficiencies', 'armorProficiencies', 'weaponProficiencies', 'savingThrowProficiencies'],
+  optionalfeature: ['name', 'source', 'reprintedAs', 'featureType', 'prerequisite', 'entries'],
 };
+/** 2: whole rows (copies and subraces written out) with everything above. */
+const PACK_FORMAT = 2;
 
 function listLibrary() {
   const dir = LIBRARY_DIR();
@@ -1067,6 +1074,8 @@ function storeSheetTemplate(body, downloaded = null) {
 }
 
 function storeLibraryPack(name, data) {
+  // A download has whole rows already; a file from someone's own copy may not.
+  if (!data?._download) completeRows(data);
   const trimmed = {};
   const counts = {};
   for (const [kind, keep] of Object.entries(PACK_KEEP)) {
@@ -1096,7 +1105,7 @@ function storeLibraryPack(name, data) {
     bytes: Number(data._download.bytes) || undefined,
   } : undefined;
   const meta = {
-    mundusmakerPack: 1, id, name: wanted.slice(0, 80),
+    mundusmakerPack: 1, format: PACK_FORMAT, id, name: wanted.slice(0, 80),
     kinds: Object.keys(trimmed), counts, imported: new Date().toISOString(),
     ...(download ? { download } : {}),
   };

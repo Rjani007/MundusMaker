@@ -4,7 +4,7 @@
 
 import { el } from '../util.js';
 import { ABILITIES, ABILITY_NAMES, sourceLabel, unique } from './dndrules.js';
-import { eligibleFeat } from './dndbuild.js';
+import { eligibleFeat, featCap } from './dndbuild.js';
 import { field, radios, stepper } from './creatorui.js';
 
 const selectOf = (label, all, onchange) => { const node = el('select', { 'aria-label': label, onchange }); return { node, fill(values, value, text = (v) => v) {
@@ -26,7 +26,7 @@ export function choicePicker({ items, selected, onPick, describe = () => '', det
     const q = query.value.trim().toLowerCase(), limit = browse.limit || 30;
     const matches = items.filter((item) => (!source.node.value || sourceLabel(item) === source.node.value) && filters.every((f, i) => !extra[i].node.value || f.fits(item, extra[i].node.value))
       && `${item.name} ${describe(item)} ${sourceLabel(item)}`.toLowerCase().includes(q));
-    count.textContent = `${matches.length} ${label}${chosen ? ` · chosen: ${chosen}` : ''}`;
+    count.textContent = `${matches.length === items.length ? '' : `${matches.length} of `}${items.length} ${label}${chosen ? ` · chosen: ${chosen}` : ''}`;
     grid.replaceChildren(...matches.slice(0, limit).map((item) => el('button', {
       type: 'button', class: `choice-card${chosen === item.name ? ' selected' : ''}`, 'aria-pressed': String(chosen === item.name), onclick: () => { browse.picked = true; onPick(item); },
     }, el('strong', {}, item.name), el('span', { class: 'small muted' }, describe(item)), el('span', { class: 'choice-source' }, sourceLabel(item)))));
@@ -167,11 +167,12 @@ export function improvementPicker({ level, epic, feats, before, get, set, browse
   function feat() {
     const pick = get(), data = before(), options = feats.filter((f) => eligibleFeat(f, data, level)).sort((a, b) => (epic ? (b.category === 'Epic Boon') - (a.category === 'Epic Boon') : 0) || (a.name < b.name ? -1 : 1));
     const chosen = options.find((f) => f.name === pick?.feat), raises = (chosen?.ability || []).filter((a) => a.choose), one = raises.length === 1 && (raises[0].choose.count || 1) === 1 ? raises[0] : null;
-    const cap = one?.max || 20, amount = one?.choose.amount || 1;
+    const cap = featCap(chosen), amount = one?.choose.amount || 1, full = (a) => data.abilities[a] >= cap, spent = raises.length > 0 && raises.every((r) => r.choose.from.every(full));
     return [choicePicker({ items: options, selected: pick?.feat, label: 'feats', browse, describe: (f) => f.category, details: (f) => f.text || '', onPick: (f) => { change({ feat: f.name, featAbilities: {}, featNotes: '' }); draw(); } }),
-      one ? el('div', { class: 'creator-field' }, `It raises one of these by ${amount}, to ${cap} at most`, radios('Ability this feat raises', one.choose.from.map((a) => ({ value: a, label: ABILITY_NAMES[a], note: `${data.abilities[a]} → ${data.abilities[a] + amount}`, disabled: data.abilities[a] + amount > cap })),
+      spent ? el('p', { class: 'small muted' }, `It can’t raise a score above ${cap}, so it only brings its other benefits.`) : null,
+      one && !spent ? el('div', { class: 'creator-field' }, `It raises one of these by ${amount}, to ${cap} at most`, radios('Ability this feat raises', one.choose.from.map((a) => ({ value: a, label: ABILITY_NAMES[a], note: full(a) ? `${data.abilities[a]} already` : `${data.abilities[a]} → ${Math.min(cap, data.abilities[a] + amount)}`, disabled: full(a) })),
         Object.keys(pick.featAbilities || {})[0], (a) => { change({ featAbilities: { [a]: amount } }); draw('.creator-field .on'); })) : null,
-      raises.length && !one ? el('div', {}, el('p', { class: 'small muted' }, raises.map((a) => `Raise ${a.choose.count || 1} of ${a.choose.from.map((x) => x.toUpperCase()).join(', ')} by ${a.choose.amount || 1}.`).join(' Or: ')),
+      raises.length && !one && !spent ? el('div', {}, el('p', { class: 'small muted' }, raises.map((a) => `Raise ${a.choose.count || 1} of ${a.choose.from.map((x) => x.toUpperCase()).join(', ')} by ${a.choose.amount || 1}.`).join(' Or: ')),
         el('div', { class: 'creator-abilities' }, ABILITIES.map((a) => field(`${a.toUpperCase()} ${data.abilities[a]} +`, el('input', { type: 'number', min: 0, max: 2, value: pick.featAbilities?.[a] || 0, oninput: (ev) => change({ featAbilities: { ...get().featAbilities, [a]: Number(ev.target.value) } }) }))))) : null,
       chosen && sourceLabel(chosen) !== 'SRD 5.2' ? field('Anything else this feat lets you choose', el('input', { value: pick.featNotes || '', oninput: (ev) => change({ featNotes: ev.target.value }) })) : null];
   }

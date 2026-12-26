@@ -2,9 +2,9 @@
 // still missing in each step. Pure. The creator's steps, "Build one for me" and
 // the tests all read a draft through here.
 
-import { ABILITIES, ABILITY_NAMES, LANGUAGES, SKILLS, lower, unique, canonSkill, classSkills, isAvailable, classSpells, validateAbilities, validateBackground, parseEquipment } from './dndrules.js';
-import { whoIs, asksFor, prunePicks, levelSpells, featName, toChoose } from './dndchoices.js';
-import { improvementLevels, improvementProblem, beforeImprovement } from './dndbuild.js';
+import { ABILITIES, ABILITY_NAMES, LANGUAGES, SKILLS, lower, unique, canonSkill, classSkills, isAvailable, validateAbilities, validateBackground, parseEquipment } from './dndrules.js';
+import { whoIs, asksFor, isExpertise, prunePicks, spellList, levelSpells, featName, toChoose } from './dndchoices.js';
+import { improvementLevels, improvementProblem, beforeImprovement, abilitiesAt } from './dndbuild.js';
 
 /** The fields draftState() tidies. */
 export const TIDIED = ['level', 'picks', 'originFeat', 'humanFeat', 'backgroundSkillPicks', 'skillPicks', 'languages', 'cantrips', 'spellbook', 'spells'];
@@ -39,9 +39,11 @@ export function bookProblem(names, level, spells) {
 export function draftState(source, lib) {
   const d = { ...source, level: Math.max(1, Math.min(20, Number(source.level) || 1)) }, { klass: c, background: b, level } = d, asks = [];
   const ask = (group, store, title, from, options, pick, more = {}) => { if (pick > 0 && options.length) asks.push({ group, key: store, store, title, from, options, pick, ...more }); };
-  const origins = (lib.feats || []).filter((f) => lower(f.category) === 'origin' && isAvailable(f, d));
-  const feats = (other) => origins.map((f) => ({ name: f.name, text: f.text, off: !f.repeatable && lower(featName(other)) === lower(f.name) ? 'Your other origin feat' : '' }));
-  const feat = (name, other) => (feats(other).some((f) => f.name === name && !f.off) ? name : '');
+  const known = (lib.feats || []).filter((f) => isAvailable(f, d)), ofKind = (categories) => known.filter((f) => categories.includes(f.category));
+  // Some backgrounds from packs name the feats they offer, or another kind of feat.
+  const offers = b?.featChoices && [...b.featChoices.names.map((name) => ({ ...known.find((f) => lower(f.name) === lower(featName(name))), name })), ...ofKind(b.featChoices.categories)];
+  const feats = (other, from = ofKind(['Origin'])) => from.map((f) => ({ name: f.name, text: f.text, off: !f.repeatable && lower(featName(other)) === lower(featName(f.name)) ? 'Your other origin feat' : '' }));
+  const feat = (name, other, from) => (feats(other, from).some((f) => f.name === name && !f.off) ? name : '');
   if (d.species?.name !== 'Human') d.humanFeat = '';
 
   if (b?.custom) {
@@ -51,12 +53,12 @@ export function draftState(source, lib) {
     ask('background', 'tool', 'Tool', 'Your background', asOptions(tools), 1, { ...into, one: true });
     ask('background', 'feat', 'Origin feat', 'Your background', feats(d.humanFeat), 1, { into: 'own', one: true });
   }
-  if (b && !b.feat && !b.custom) ask('features', 'originFeat', 'Origin feat', b.name, feats(d.humanFeat), 1, { one: true });
-  d.originFeat = b?.feat ? '' : feat(d.originFeat, d.humanFeat);
+  if (b && !b.feat && !b.custom) ask('features', 'originFeat', offers ? 'Feat' : 'Origin feat', b.name, feats(d.humanFeat, offers), 1, { one: true });
+  d.originFeat = b?.feat ? '' : feat(d.originFeat, d.humanFeat, offers);
   if (d.species?.name === 'Human') ask('features', 'humanFeat', 'Versatile · origin feat', 'Human', feats(b?.feat || d.originFeat), 1, { one: true });
   d.humanFeat = feat(d.humanFeat, b?.feat || d.originFeat);
 
-  const offered = b?.skillChoices || [], given = (b?.skills || []).map(canonSkill), count = offered.reduce((n, o) => n + (o.count || 1), 0);
+  const inborn = (d.species?.skills || []).map(canonSkill), offered = b?.skillChoices || [], given = unique([...(b?.skills || []).map(canonSkill), ...inborn]), count = offered.reduce((n, o) => n + (o.count || 1), 0);
   const from = unique(offered.flatMap((o) => o.from || SKILL_NAMES).map(canonSkill)).filter((n) => !given.includes(n));
   ask('skills', 'backgroundSkillPicks', 'Background skills', b?.name, asOptions(from), count, { list: true });
   d.backgroundSkillPicks = only(d.backgroundSkillPicks, from, count);
@@ -65,15 +67,17 @@ export function draftState(source, lib) {
   ask('skills', 'languages', 'Languages besides Common', 'Every character', asOptions(LANGUAGES.standard), 2, { list: true });
   d.languages = only(d.languages, LANGUAGES.standard, 2);
 
-  const wizard = c?.name === 'Wizard' && !!c.spellcasting, list = c?.spellcasting ? classSpells(lib, c, level, d) : [], named = (rows) => rows.map((s) => s.name);
+  // The class as its subclass makes it: an Eldritch Knight is a Fighter who casts.
+  const wizard = c?.name === 'Wizard' && !!c.spellcasting, early = whoIs(d), casts = !!early.klass?.spellcasting, list = casts ? spellList(early, lib) : [], named = (rows) => rows.map((s) => s.name);
   d.cantrips = only(d.cantrips, named(list.filter((s) => !s.level)));
   d.spellbook = wizard ? only(d.spellbook, named(list.filter((s) => s.level)), bookSize(level)) : [];
   const who = whoIs(d);
+  if (c) who.abilities = abilitiesAt(d, lib, level);
   who.picks = d.picks = prunePicks(who, lib);
-  const rest = asksFor(who, lib), others = rest.filter((a) => a.skill && a.key !== 'expertise').flatMap((a) => who.picks[a.key] || []);
+  const rest = asksFor(who, lib), others = rest.filter((a) => a.skill && !isExpertise(a.key)).flatMap((a) => who.picks[a.key] || []);
   asks.push(...rest);
-  if (c) ask('skills', 'skillPicks', `${c.name} skills`, `${c.name} 1`, classSkills(c).map((name) => ({ name, off: mine.includes(name) ? 'From your background' : others.includes(name) ? 'You already have this' : '' })), c.skills.choose, { list: true });
-  const spells = c?.spellcasting ? levelSpells(who, lib) : null;
+  if (c) ask('skills', 'skillPicks', `${c.name} skills`, `${c.name} 1`, classSkills(c).map((name) => ({ name, off: inborn.includes(name) ? 'From your species' : mine.includes(name) ? 'From your background' : others.includes(name) ? 'You already have this' : '' })), c.skills.choose, { list: true });
+  const spells = casts ? levelSpells(who, lib) : null;
   d.spells = spells ? d.spells || [] : [];
   if (spells?.counts.supported) {
     const { counts, cantrips, leveled } = spells, extra = who.picks['subclass known'] || [], rowsOf = (rows, title, store, pick, more) => ask('spells', store, title, `${c.name} ${level}`, asOptions(named(rows)), pick, { spells: rows, ...more });

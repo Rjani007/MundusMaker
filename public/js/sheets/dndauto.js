@@ -28,7 +28,7 @@ const order = (klass) => unique([...(klass.primaryAbility || []), klass.spellcas
 
 /** Magic items of a rarity this character could use, as inventory lines. Cursed ones are left to the GM. */
 export function usefulItems(rarity, draft, carried, lib) {
-  const { klass, species } = draft, effects = effectsOf(whoIs(draft), lib), armor = [...klass.armor, ...effects.armor].map(lower), weapons = [...klass.weapons, ...effects.weapons];
+  const { species } = draft, who = whoIs(draft), { klass } = who, effects = effectsOf(who, lib), armor = [...klass.armor, ...effects.armor].map(lower), weapons = [...klass.weapons, ...effects.weapons];
   const worn = (e) => { const kind = String(e.kind || e.category || ''); return /shield/i.test(kind) ? armor.includes('shield') : /armor/i.test(kind) ? armor.includes(armorWeight(e)) : e.damage ? isTrained(e, weapons) : true; };
   return (lib.equipment || []).filter((e) => e.rarity === rarity && isAvailable(e, draft) && !/\bcurse/i.test(e.text || '') && !/potion of poison|bag of devouring|sneezing|vulnerability/i.test(e.name)).flatMap((e) => {
     const by = lower(e.attune).split(/ by an? /)[1];
@@ -93,7 +93,13 @@ function prepare(spells, count, liked, have, level, rng) {
 }
 
 function chooseFor(ask, have, d, lib, rng) {
-  const { klass: c, level } = d, open = ask.options.filter((o) => !o.off && !have.includes(o.name)).map((o) => o.name), liked = c.spellcasting?.recommended || [], left = ask.pick - have.length;
+  const { klass: c, level } = d, liked = c.spellcasting?.recommended || [], left = ask.pick - have.length;
+  let open = ask.options.filter((o) => !o.off && !have.includes(o.name)).map((o) => o.name);
+  if (ask.spells && ask.key !== 'spells' && ask.key !== 'spellbook' && !/^(?:spell mastery|signature)/.test(ask.key)) {
+    // A cantrip or spell that comes from somewhere else already would be wasted.
+    const mine = [...(d.cantrips || []), ...effectsOf(whoIs(d), lib).innate.map((s) => s.name)], fresh = open.filter((n) => !mine.includes(n));
+    if (fresh.length >= left) open = fresh;
+  }
   if (ask.store === 'spellbook') return fillBook(c, level, ask.spells, liked, have, rng).slice(0, ask.pick);
   if (ask.store === 'spells') return prepare(ask.spells, ask.pick, liked, have, level, rng);
   const main = order(c)[0], scores = abilitiesAt(d, lib), mental = ['int', 'wis', 'cha'].sort((a, b) => scores[b] - scores[a]), carried = parseEquipment(d.equipmentText ?? startingGear(d), lib.equipment).items.filter((e) => e.damage && masteryOf(e).length).map((e) => e.base || e.name);

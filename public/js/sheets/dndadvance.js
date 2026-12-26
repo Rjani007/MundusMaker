@@ -1,8 +1,8 @@
 // Level-up planning: what the next level asks, what is still missing, and the
 // finished sheet. Pure; the sheet it is given never changes.
 
-import { ABILITIES, lower, unique, mod, profBonus, extraHp, spellProgression } from './dndrules.js';
-import { whoOnSheet, asksFor, pickedFor, isOpen, nextPicks, effectsOf, applyEffects, alwaysPrepared, spellCounts, levelSpells, subclassNamed, isImported, asksChoice } from './dndchoices.js';
+import { ABILITIES, lower, unique, mod, profBonus, extraHp, casterOf } from './dndrules.js';
+import { whoOnSheet, asksFor, pickedFor, isOpen, nextPicks, effectsOf, applyEffects, alwaysPrepared, spellCounts, levelSpells, subclassNamed, raisedBy, notedFeatures, notedFeat } from './dndchoices.js';
 import { improvementLevels, improvementProblem, improve, improvementRow, capstone, gainedFeatures, settle, spellRows } from './dndbuild.js';
 
 /** Class and subclass features the next level brings. A subclass chosen now brings its earlier ones too. */
@@ -12,19 +12,23 @@ function newFeatures(data, klass, sub) {
     .filter((f) => !have.some((x) => lower(x.name) === lower(f.name) && x.source === f.source));
 }
 
-/** What the next level brings, besides the choices in levelAsks(). `noted`: imported features whose choices are kept as notes. */
-export function advancementRequirements(data, klass, subclassName = data.klass.subclass) {
-  const to = Number(data.klass.level) + 1, improves = improvementLevels(klass, to).find((row) => row.level === to), sub = to >= 3 ? subclassNamed(klass, subclassName) : null;
-  const from = [klass, sub].filter(isImported).map((row) => row.name), features = newFeatures(data, klass, sub);
-  return { to, features, noted: features.filter((f) => asksChoice(f) && from.some((name) => f.source.startsWith(`${name} `))), subclass: to >= 3 && !data.klass.subclass,
-    abilityOrFeat: !!improves, epic: !!improves?.epic, spells: spellProgression(klass, to) };
+/**
+ * What the next level brings, besides the choices in levelAsks(). `noted`: the
+ * features whose choices only the user's book explains, and `notedFeat`
+ * whether the chosen feat is like that; the answers are kept as notes.
+ */
+export function advancementRequirements(data, klass, choices, library) {
+  const { next } = levelling(data, klass, choices, library), { level: to, subclass } = next, improves = improvementLevels(klass, to).find((row) => row.level === to);
+  const features = newFeatures(data, klass, subclass), open = notedFeatures(next, library);
+  return { to, features, noted: features.filter((f) => open.some((x) => x.name === f.name && f.source === `${x.from} ${x.level}`)), notedFeat: notedFeat(next, library, `level ${to}`),
+    subclass: to >= 3 && !data.klass.subclass && !!klass.subclasses?.length, abilityOrFeat: !!improves, epic: !!improves?.epic };
 }
 
 /** The character on this sheet, and the one these choices make of it. */
 export function levelling(data, klass, choices, library) {
-  const now = whoOnSheet(data, klass, library), to = now.level + 1;
-  const feat = choices.improvement === 'feat' && choices.feat ? [{ slot: `level ${to}`, name: choices.feat, from: `${klass.name} ${to}` }] : [];
-  return { now, next: { ...now, level: to, subclass: to >= 3 ? subclassNamed(klass, data.klass.subclass || choices.subclass) : null, feats: [...now.feats, ...feat],
+  const now = whoOnSheet(data, klass, library), to = now.level + 1, subclass = to >= 3 ? subclassNamed(klass, data.klass.subclass || choices.subclass) : null;
+  const feat = choices.improvement === 'feat' && choices.feat ? [{ slot: `level ${to}`, name: choices.feat, from: `${klass.name} ${to}`, raised: raisedBy(choices) }] : [];
+  return { now, next: { ...now, level: to, subclass, klass: casterOf(klass, subclass), abilities: improve(data.abilities, choices, library.feats), feats: [...now.feats, ...feat],
     picks: { ...now.picks, ...choices.picks }, cantrips: choices.cantrips || now.cantrips, spellbook: unique([...now.spellbook, ...(choices.newSpells || [])]) } };
 }
 
@@ -63,19 +67,22 @@ function pickProblem(names, count, available, label, old = []) {
 }
 
 function spellProblems(data, klass, choices, library) {
-  if (!klass.spellcasting) return [];
   const { now, next } = levelling(data, klass, choices, library), old = data.spellcasting || {};
+  if (!next.klass.spellcasting) return [];
   next.picks = nextPicks(now, next, library);
-  const { counts, grants, cantrips, leveled } = levelSpells(next, library), names = leveled.map((s) => s.name);
+  const { counts, grants, cantrips, leveled, learnable } = levelSpells(next, library), names = leveled.map((s) => s.name);
   if (!counts.supported) return ['This class pack lacks spell progression data. Update it in Library before advancing.'];
   const out = [pickProblem(choices.cantrips || [], counts.cantrips, cantrips.map((s) => s.name), 'class cantrips', old.cantrips)];
-  if (klass.name === 'Wizard') out.push(pickProblem(choices.newSpells || [], 2, names.filter((n) => !(old.spellbook || old.prepared || []).includes(n)), 'new spellbook spells'));
+  if (klass.name === 'Wizard') out.push(pickProblem(choices.newSpells || [], 2, learnable.map((s) => s.name).filter((n) => !(old.spellbook || old.prepared || []).includes(n)), 'new spellbook spells'));
   out.push(pickProblem(choices.prepared || [], counts.prepared, names, 'class prepared spells (always-prepared spells are extra)', (old.prepared || []).filter((n) => !grants.includes(n))));
   const book = klass.name === 'Wizard' && [...(old.spellbook || old.prepared || []), ...(choices.newSpells || []), ...(next.picks['subclass known'] || [])];
   const loose = book && (choices.prepared || []).find((n) => !book.includes(n));
   if (loose) out.push(`${loose} isn’t in the spellbook. Prepare Wizard spells from it, including the new ones.`);
   return out.filter(Boolean);
 }
+
+/** What an improvement builds on: the sheet, and whether this character casts spells by now. */
+export const asItIs = (data, klass) => ({ ...data, caster: !!casterOf(klass, subclassNamed(klass, data.klass.subclass)).spellcasting });
 
 const hitDie = (data, klass) => Number(klass.hitDie || data.klass.hitDie);
 const rolled = (choices, die) => (choices.hpMethod === 'average' ? Math.floor(die / 2) + 1 : Number(choices.hpRoll));
@@ -92,12 +99,12 @@ export function levelProblems(data, klass, choices, library) {
   const sub = subclassNamed(klass, data.klass.subclass || choices.subclass);
   if (data.klass.subclass && !sub) return [...out, 'The current subclass is missing from Library. Restore its pack before advancing so its features are retained.'];
   if (choices.subclass && !sub) return [...out, 'That subclass is not available for this class.'];
-  const req = advancementRequirements(data, klass, sub?.name || '');
+  const req = advancementRequirements(data, klass, choices, library);
   if (req.subclass && !sub) out.push('Choose a subclass before advancing.');
   if (req.abilityOrFeat) {
-    const problem = improvementProblem(choices, { ...data, caster: !!klass.spellcasting }, to, library.feats), feat = library.feats.find((f) => f.name === choices.feat);
+    const problem = improvementProblem(choices, asItIs(data, klass), to, library.feats);
     if (problem) out.push(problem);
-    else if (choices.improvement === 'feat' && isImported(feat) && !choices.featReviewed) out.push('Read the feat and note its other choices, then tick the box.');
+    else if (req.notedFeat && !choices.featReviewed) out.push('Read the feat and note its other choices, then tick the box.');
   }
   out.push(...askProblems(data, klass, choices, library));
   if (req.noted.length && !choices.featuresReviewed) out.push('Read the new features, note what you chose, then tick the box.');
@@ -109,7 +116,7 @@ export function planLevelUp(data, klass, choices, library) {
   const [problem] = levelProblems(data, klass, choices, library);
   if (problem) throw new Error(problem);
   const { now, next: who } = levelling(data, klass, choices, library), { level: from } = now, { level: to, subclass: sub } = who;
-  const asks = levelAsks(data, klass, choices, library), sheet = structuredClone(data), die = hitDie(data, klass), req = advancementRequirements(data, klass, sub?.name || '');
+  const asks = levelAsks(data, klass, choices, library), sheet = structuredClone(data), die = hitDie(data, klass), req = advancementRequirements(data, klass, choices, library), casts = who.klass.spellcasting;
   who.picks = nextPicks(now, who, library);
   sheet.features ??= []; sheet.skills ??= [];
   sheet.klass = { ...sheet.klass, level: to, hitDie: die, ...(sub ? { subclass: sub.name } : {}) };
@@ -124,10 +131,10 @@ export function planLevelUp(data, klass, choices, library) {
 
   const gain = Math.max(1, rolled(choices, die) + mod(sheet.abilities.con)), earlier = (mod(sheet.abilities.con) - mod(data.abilities.con)) * from;
   sheet.hp = { ...(sheet.hp || {}), max: (Number(data.hp?.max) || 0) + gain + earlier, current: (Number(data.hp?.current) || 0) + gain + earlier };
-  if (klass.spellcasting) {
-    const old = data.spellcasting || {}, { ability } = klass.spellcasting, counts = spellCounts(who), bonus = profBonus(from) + mod(data.abilities[ability]);
+  if (casts) {
+    const old = data.spellcasting || {}, { ability } = casts, counts = spellCounts(who), bonus = profBonus(from) + mod(data.abilities[ability]);
     // Pact slots all move to the new level, spent ones included.
-    const used = klass.spellcasting.progression === 'pact' ? Object.values(old.slots || {}).reduce((n, s) => n + (Number(s.used) || 0), 0) : null;
+    const used = casts.progression === 'pact' ? Object.values(old.slots || {}).reduce((n, s) => n + (Number(s.used) || 0), 0) : null;
     sheet.spellcasting = { ...old, ability, dc: Number.isFinite(old.dc) ? old.dc : 8 + bonus, attackBonus: Number.isFinite(old.attackBonus) ? old.attackBonus : bonus,
       cantrips: [...(choices.cantrips || [])], prepared: [...(choices.prepared || [])], alwaysPrepared: alwaysPrepared(who, library, effects),
       ...(klass.name === 'Wizard' ? { spellbook: unique([...(old.spellbook || old.prepared || []), ...effects.book, ...(choices.newSpells || [])]) } : {}),

@@ -9,7 +9,7 @@ import { field, input, area, radios, stepper, plural } from './creatorui.js';
 import { familiarHtml } from './familiar.js';
 import { ABILITIES, ABILITY_NAMES, STANDARD_ARRAY, POINT_BUY_COST, mod, fmtMod, unique, sourceLabel, isAvailable, finalAbilities, recommendedAbilities,
   validateBackground, parseEquipment, armorWeight, basesFor, madeFrom } from './dndrules.js';
-import { effectsOf, isImported, asksChoice } from './dndchoices.js';
+import { effectsOf, notedFeatures, featTitle } from './dndchoices.js';
 import { improvementLevels, improvementProblem, improvementRow, beforeImprovement, buildCharacter, gearOptions, startingGear, higherLevelGear, draftFeats } from './dndbuild.js';
 import { TIDIED, draftState, answered, answer, stepProblem, ownBackground, MISSING_TABLE } from './dnddraft.js';
 import { autoDraft, packBag, packFor, addHigherGear } from './dndauto.js';
@@ -38,7 +38,7 @@ function seed(d) {
   }
 }
 
-const ASKED = ['subclassPick', 'improvements', 'excludedSources', ...TIDIED], BUILT = ['abilities', 'bgBonus', 'equipmentText', 'armor', 'shield', 'gold', 'acOverride', 'hpMethod', 'hpRolls', 'featureChoices'];
+const ASKED = ['subclassPick', 'improvements', 'excludedSources', 'replaced', ...TIDIED], BUILT = ['abilities', 'bgBonus', 'equipmentText', 'armor', 'shield', 'gold', 'acOverride', 'hpMethod', 'hpRolls', 'featureChoices'];
 let memo = {}, built = {};
 
 /** draftState(), worked out again only when an answer it reads has changed. */
@@ -85,7 +85,7 @@ const homeStep = {
   key: 'home', title: 'Character & level',
   render(d, ctx) {
     d.role ??= 'PC'; d.level ??= 1;
-    const name = input(d, 'name', 'You can name them later'), packs = unique(['SRD 5.2', ...['classes', 'species', 'backgrounds', 'feats', 'spells', 'equipment'].flatMap((k) => ctx.data[k].map((x) => x._pack || 'SRD 5.2'))]);
+    const name = input(d, 'name', 'You can name them later'), all = [...['classes', 'species', 'backgrounds', 'feats', 'spells', 'equipment'].flatMap((k) => ctx.data[k]), ...ctx.data.classes.flatMap((c) => c.subclasses || [])], packs = unique(['SRD 5.2', ...all.map((x) => x._pack || 'SRD 5.2')]);
     const classes = rowsOf(ctx, 'classes', d), quick = el('select', { 'aria-label': 'Class for the quick build', onchange: () => { d.klass = classes.find((c) => c.name === quick.value) || null; d.subclassPick = ''; ctx.changed(); } }, el('option', { value: '' }, 'Any class'), classes.map((c) => el('option', {}, c.name)));
     quick.value = d.klass?.name || '';
     return el('div', {}, el('div', { class: 'v5-fields' }, el('div', { class: 'coc-story' }, field('Name', name), el('button', { type: 'button', class: 'ghost', style: 'margin-top:30px', title: 'Suggest a name', 'aria-label': 'Suggest a name', onclick: () => { d.name = name.value = randomName('person'); ctx.changed(); } }, '🎲')),
@@ -96,7 +96,8 @@ const homeStep = {
       el('h3', {}, 'Sources'), el('p', { class: 'muted small' }, 'Untick what your table doesn’t use. Add more books from your own 5e.tools files in the ', el('a', { href: '#/library' }, 'Library'), '; this draft waits for you.'),
       el('div', { class: 'creator-checks' }, packs.map((pack) => el('label', {}, el('input', { type: 'checkbox', checked: !(d.excludedSources || []).includes(pack), onchange: (ev) => {
         d.excludedSources = ev.target.checked ? d.excludedSources.filter((s) => s !== pack) : unique([...(d.excludedSources || []), pack]);
-      } }), pack))), (ctx.data.warnings || []).map((w) => el('p', { class: 'notice warn small' }, w)));
+      } }), pack))), all.some((x) => x._replaced) ? el('label', { class: 'small' }, el('input', { type: 'checkbox', checked: !!d.replaced, onchange: (ev) => { d.replaced = ev.target.checked; } }), ' Also offer older versions of what has been printed again under a new name') : null,
+      (ctx.data.warnings || []).map((w) => el('p', { class: 'notice warn small' }, w)));
   },
 };
 
@@ -105,7 +106,7 @@ const classStep = {
   render(d, ctx) {
     const level = Number(d.level) || 1, c = d.klass;
     const wrap = el('div', {}, choicePicker({ items: rowsOf(ctx, 'classes', d), selected: c, browse: kept(d, 'class'), label: 'classes',
-      describe: (x) => `d${x.hitDie} · ${(x.primaryAbility || []).map((a) => a.toUpperCase()).join('/')} · ${x.spellcasting ? 'casts spells' : 'no spells'}`,
+      describe: (x) => [`d${x.hitDie}`, (x.primaryAbility || []).map((a) => a.toUpperCase()).join('/'), x.spellcasting ? 'casts spells' : 'no spells'].filter(Boolean).join(' · '),
       details: (x) => el('div', {}, el('p', { class: 'small' }, `Saving throws: ${x.saves.join(', ').toUpperCase()}. ${plural(x.skills.choose, 'skill')}. Armor: ${x.armor.join(', ') || 'none'}. Weapons: ${x.weapons.join(', ') || 'none'}.`), el('div', { class: 'choice-prose' }, prose(x.features.filter((f) => f.level <= level)))),
       onPick: (x) => { if (c?.name !== x.name) Object.assign(d, { subclassPick: '', hpRolls: null, hpMethod: '' }); d.klass = x; ctx.update(); } }));
     if (!c) return wrap;
@@ -138,7 +139,7 @@ const backgroundStep = {
         field('What to call it', name), questions(d, ctx, 'background').node, el('button', { type: 'button', class: 'ghost', onclick: () => { d.background = null; ctx.update(); } }, 'Choose a ready-made one instead'));
     }
     return el('div', {}, choicePicker({ items: rowsOf(ctx, 'backgrounds', d), selected: d.background, browse: kept(d, 'background'), label: 'backgrounds',
-      describe: (b) => `${b.skills.join(', ') || 'Choose skills'} · ${b.feat || 'Choose an origin feat'}`, details: (b) => [b.text, b.text?.includes(b.equipment) ? '' : b.equipment].filter(Boolean).join('\n\n'), onPick: (b) => { d.background = b; ctx.update(); } }),
+      describe: (b) => `${b.skills.join(', ') || 'Choose skills'} · ${featTitle(b.feat) || (b.featChoices ? 'Choose a feat' : 'Choose an origin feat')}`, details: (b) => [b.text, b.text?.includes(b.equipment) ? '' : b.equipment].filter(Boolean).join('\n\n'), onPick: (b) => { d.background = b; ctx.update(); } }),
     d.background ? questions(d, ctx, 'background').node : null,
     el('div', { class: 'choice-detail' }, el('strong', {}, 'Nothing fits?'), el('p', { class: 'small muted' }, 'Put a background together yourself. The rules allow it when the GM does.'),
       el('button', { type: 'button', class: 'ghost', onclick: () => { d.own ??= {}; d.background = ownBackground(d.own); ctx.update(); } }, 'Make your own')));
@@ -188,10 +189,9 @@ const abilityStep = {
   },
 };
 
-/** Features of imported books that ask for something nothing here knows: a place to write the answer down. */
+/** What the user's books ask for in words only: a place to write the answer down. */
 function notesFor(d, ctx) {
-  const { who } = soFar(d, ctx.data), level = who.level, rows = [[who.species, who.species?.traits], [who.klass, who.klass?.features], [who.subclass, who.subclass?.features]]
-    .flatMap(([from, list]) => (isImported(from) ? (list || []).filter((f) => !(f.level > level) && asksChoice(f)) : []));
+  const rows = notedFeatures(soFar(d, ctx.data).who, ctx.data);
   return rows.length ? el('section', {}, el('h3', {}, 'From your books'), el('p', { class: 'small muted' }, 'These ask for a choice. Write yours down and it goes on the sheet.'),
     rows.map((f) => el('details', { class: 'feature-choice', open: true }, el('summary', {}, f.name), el('div', { class: 'choice-prose small' }, f.text), field('Your choice', input(d.featureChoices ??= {}, f.name))))) : null;
 }
@@ -227,7 +227,7 @@ const improvementStep = {
 
 const skillStep = {
   key: 'skills', title: 'Skills & languages',
-  render: (d, ctx) => el('div', {}, d.background.skills?.length ? el('p', { class: 'small' }, el('span', { class: 'muted' }, `${d.background.name} already gives you `), d.background.skills.join(' and '), '.') : null, questions(d, ctx, 'skills').node),
+  render: (d, ctx) => el('div', {}, [d.background, d.species].filter((x) => x.skills?.length).map((x) => el('p', { class: 'small' }, el('span', { class: 'muted' }, `${x.name} already gives you `), x.skills.join(' and '), '.')), questions(d, ctx, 'skills').node),
 };
 
 const KINDS = [['weapon', 'Weapons'], ['armor', 'Armor and shields'], ['gear', 'Everyday gear'], ['magic', 'Magic items']];
@@ -271,7 +271,12 @@ const equipmentStep = {
 };
 
 const spellStep = {
-  key: 'spells', title: 'Spells', when: (d, ctx) => !!d.klass?.spellcasting || (!!ctx?.data && !!d.klass && soFar(d, ctx.data).asks.some((a) => a.group === 'spells')),
+  // A Fighter has this step as an Eldritch Knight, or with a spell from somewhere else to choose.
+  key: 'spells', title: 'Spells', when: (d, ctx) => {
+    if (!d.klass || !ctx?.data) return !!d.klass?.spellcasting;
+    const { spells, asks } = soFar(d, ctx.data);
+    return !!spells || asks.some((a) => a.group === 'spells');
+  },
   render(d, ctx) {
     const always = el('p', { class: 'notice small' }), slots = el('p', { class: 'small muted' }), list = questions(d, { ...ctx, changed: () => { refresh(); ctx.changed(); } }, 'spells');
     function refresh() {
@@ -280,7 +285,7 @@ const spellStep = {
       slots.hidden = !rows.length; slots.textContent = `Spell slots: ${rows.map(([l, n]) => `${n} of level ${l}`).join(', ')}.`;
     }
     refresh();
-    return el('div', {}, d.klass.spellcasting && !soFar(d, ctx.data).spells.counts.supported ? el('p', { class: 'notice warn' }, MISSING_TABLE) : null, slots, always, list.node);
+    return el('div', {}, soFar(d, ctx.data).spells?.counts.supported === false ? el('p', { class: 'notice warn' }, MISSING_TABLE) : null, slots, always, list.node);
   },
 };
 

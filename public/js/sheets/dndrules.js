@@ -74,10 +74,15 @@ export const LANGUAGES = {
   standard: ['Common Sign Language', 'Draconic', 'Dwarvish', 'Elvish', 'Giant', 'Gnomish', 'Goblin', 'Halfling', 'Orc'],
   rare: ['Abyssal', 'Celestial', 'Deep Speech', 'Druidic', 'Infernal', 'Primordial', 'Sylvan', "Thieves' Cant", 'Undercommon'],
 };
-/** How often a spell from a species, feat or feature is free: 1, "PB" or "at will". */
-export const usesText = uses => (!uses ? '' : /^at will$/i.test(uses) || /\//.test(uses) ? String(uses) : `${uses === 'PB' ? 'Proficiency Bonus' : uses}/Long Rest`);
+/** How often a spell from a species, feat or feature is free: 1, "PB", "at will" or only as a "ritual". */
+export const usesText = uses => (!uses ? '' : /^(?:at will|ritual)$/i.test(uses) || /\//.test(uses) ? String(uses) : `${uses === 'PB' ? 'Proficiency Bonus' : uses}/Long Rest`);
 export const sourceLabel = item => [item?._pack || 'SRD 5.2', item?._source].filter(Boolean).join(' · ');
-export const isAvailable = (item, draft) => !(draft.excludedSources || []).includes(item?._pack || 'SRD 5.2');
+/**
+ * Rows from a pack the table doesn't use are out, and so is what a newer book
+ * printed again under another name. `replaced` brings those back: true for all
+ * of them, or the names that are on a sheet already.
+ */
+export const isAvailable = (item, draft) => !(draft.excludedSources || []).includes(item?._pack || 'SRD 5.2') && (!item?._replaced || draft.replaced === true || !!draft.replaced?.includes?.(item.name));
 
 export function finalAbilities(draft) {
   const out = Object.fromEntries(ABILITIES.map(a => [a, Number(draft.abilities?.[a] ?? 8)]));
@@ -91,7 +96,7 @@ export function finalAbilities(draft) {
 }
 
 export function recommendedAbilities(klass) {
-  const primary = klass?.primaryAbility || [klass?.spellcasting?.ability || 'str'];
+  const primary = klass?.primaryAbility?.length ? klass.primaryAbility : [klass?.spellcasting?.ability || 'str'];
   const order = unique([...primary, 'con', 'dex', 'wis', ...ABILITIES]).filter(a => ABILITIES.includes(a));
   return Object.fromEntries(order.map((a, i) => [a, STANDARD_ARRAY[i]]));
 }
@@ -128,9 +133,19 @@ export function classSkills(klass) {
   return unique((klass?.skills?.from?.length ? klass.skills.from : SKILLS.map(([n]) => n)).map(canonSkill));
 }
 
+/** The class as a subclass makes it: a Fighter casts no spells, an Eldritch Knight does. */
+export const casterOf = (klass, subclass) => (!klass || klass.spellcasting || !subclass?.spellcasting ? klass : { ...klass, spellcasting: subclass.spellcasting,
+  progression: { ...klass.progression, ...subclass.progression, optionalfeatureProgression: klass.progression?.optionalfeatureProgression, classTableGroups: [...(klass.progression?.classTableGroups || []), ...(subclass.progression?.classTableGroups || [])] } });
+
+/** Older classes count prepared spells by a formula: "<$level$> / 2 + <$int_mod$>". */
+function byFormula(formula, level, abilities) {
+  const [, share, ability] = String(formula || '').match(/^<\$level\$>(?: \/ (\d))? \+ <\$(\w{3})_mod\$>$/) || [];
+  return ability && abilities ? Math.max(1, Math.floor(level / (Number(share) || 1)) + mod(abilities[ability])) : null;
+}
+
 // Metadata is copied from SRD-filtered class tables or the user's local packs.
 // Unknown imported progression stays explicit; never guess a full-caster table.
-export function spellProgression(klass, level) {
+export function spellProgression(klass, level, abilities = null) {
   const p = klass?.progression || klass || {};
   const row = Math.max(0, Math.min(19, level - 1));
   const tables = p.classTableGroups || [];
@@ -147,22 +162,48 @@ export function spellProgression(klass, level) {
   const casting = Boolean(klass?.spellcasting || p.casterProgression);
   if (!casting) return { cantrips: 0, prepared: 0, slots: {}, maxLevel: 0, supported: true };
   const cantrips = p.cantripProgression?.[row] ?? 0;
-  const prepared = p.preparedSpellsProgression?.[row] ?? p.spellsKnownProgression?.[row];
+  const prepared = p.preparedSpellsProgression?.[row] ?? p.spellsKnownProgression?.[row] ?? byFormula(p.preparedSpells, level, abilities);
   return { cantrips: Number(cantrips), prepared: prepared == null ? null : Number(prepared), slots,
     maxLevel: slots ? Math.max(0, ...Object.keys(slots).map(Number)) : 0, supported: slots !== null && prepared != null };
 }
 
-export function availableSpells(data, klass, maxLevel, draft = {}) {
-  return (data.spells || []).filter(s => isAvailable(s, draft) && s.level <= maxLevel &&
-    ((s.classes || []).some(c => lower(c) === lower(klass?.name)) || (!s.classes?.length && s._pack)));
+const SCHOOLS = { a: 'abjuration', c: 'conjuration', d: 'divination', e: 'enchantment', v: 'evocation', i: 'illusion', n: 'necromancy', t: 'transmutation' };
+/** "level=0;1|class=Wizard|school=V", the way packs describe a choice of spells, as { levels, fits(spell) }. */
+export function spellFilter(text) {
+  const want = Object.fromEntries(String(text).split('|').map((part) => { const [key, values] = part.split('='); return [lower(key), (values || '').split(';').map(lower)]; }));
+  return {
+    levels: (want.level || []).map(Number),
+    fits: (s) => (!want.class || (s.classes || []).some((c) => want.class.includes(lower(c))))
+      && (!want.school || want.school.some((x) => (SCHOOLS[x] || x) === lower(s.school)))
+      && (!/ritual/.test(want['components & miscellaneous'] || want.miscellaneous || '') || s.ritual),
+  };
 }
 
-/** What a class prepares from at this level. A Bard's Magical Secrets (level 10) open three more lists. */
-export function classSpells(data, klass, level, draft = {}) {
-  const { maxLevel } = spellProgression(klass, level), own = availableSpells(data, klass, maxLevel, draft);
-  if (klass?.name !== 'Bard' || level < 10) return own;
-  const more = new Set(['Cleric', 'Druid', 'Wizard']);
-  return (data.spells || []).filter(s => own.includes(s) || (s.level > 0 && s.level <= maxLevel && isAvailable(s, draft) && (s.classes || []).some(c => more.has(c))));
+export function availableSpells(data, klass, maxLevel, draft = {}) {
+  return (data.spells || []).filter(s => isAvailable(s, draft) && s.level <= maxLevel &&
+    ((s.classes || []).some(c => lower(c) === lower(klass?.name)) || (!s.classes?.length && !s.subclasses?.length && s._pack)));
+}
+
+/** Which spells the `expanded` lists of these `additionalSpells` rows open at a level. "s3" opens with level 3 slots, "7" at class level 7. */
+function openedBy(rows, level, spells) {
+  const lists = (rows || []).flatMap(r => Object.entries(r.expanded || {})).filter(([at]) => /^s\d$/.test(at) || Number(at) <= level).flatMap(([, list]) => (Array.isArray(list) ? list : []));
+  const names = new Set(lists.filter(x => typeof x === 'string').map(x => lower(x.split(/[|#]/)[0]))), filters = lists.filter(x => x?.all).map(x => spellFilter(x.all));
+  // A spell printed again under another name is on the list by its new one.
+  for (const s of spells) if (s._replaced && names.has(lower(s.name))) names.add(lower(s._replaced));
+  return s => names.has(lower(s.name)) || filters.some(f => (!f.levels.length || f.levels.includes(s.level)) && f.fits(s));
+}
+
+/**
+ * What a character prepares from at this level: the class's list, the spells
+ * its subclass is written for, and those that `rows` open (a patron's list, or
+ * the Wizard spells of an Eldritch Knight). A Bard's Magical Secrets (level 10)
+ * open three more lists.
+ */
+export function classSpells(data, klass, level, draft = {}, { subclass = null, rows = [] } = {}) {
+  const { maxLevel } = spellProgression(klass, level), spells = data.spells || [], own = new Set(availableSpells(data, klass, maxLevel, draft)), opened = openedBy(rows, level, spells);
+  const more = klass?.name === 'Bard' && level >= 10 ? ['Cleric', 'Druid', 'Wizard'] : [];
+  return spells.filter(s => own.has(s) || (s.level <= maxLevel && isAvailable(s, draft)
+    && ((s.level > 0 && (s.classes || []).some(c => more.includes(c))) || opened(s) || (!!subclass && !!s.subclasses?.some(n => lower(n) === lower(subclass.name))))));
 }
 
 /** "hold person" as a title: "Hold Person", "Aura of Life", "Thieves' Tools". */
@@ -170,13 +211,41 @@ export const titleCase = s => String(s).replace(/\b[a-z]/g, ch => ch.toUpperCase
 /**
  * The always-prepared spells some `additionalSpells` rows give by a level.
  * Several named rows are alternatives, like a Druid's lands: `choice` says
- * which one. Spells you choose yourself are not in here.
+ * which one. Spells you choose yourself are not in here. Lists marked "s2" come
+ * with slots of that level: `slots` is the highest one somebody has.
  */
-export function fixedSpells(rows, level, choice = '') {
+export function fixedSpells(rows, level, choice = '', slots = 0) {
   const lists = rows || [], named = lists.length > 1 && lists.every(r => r.name);
   return unique((named ? lists.filter(r => r.name === choice) : lists).flatMap(r => Object.entries(r.prepared || {})
-    .filter(([at, spells]) => /^\d+$/.test(at) && Number(at) <= level && Array.isArray(spells))
+    .filter(([at, spells]) => (/^s\d$/.test(at) ? Number(at[1]) <= slots : /^\d+$/.test(at) && Number(at) <= level) && Array.isArray(spells))
     .flatMap(([, spells]) => spells.filter(s => typeof s === 'string').map(s => titleCase(s.split('|')[0].replace(/#.*$/, ''))))));
+}
+
+/**
+ * The spells one `additionalSpells` row gives by a level besides those fixed
+ * lists: { fixed: [{ name, known, uses }], choose: [{ at, from, levels, fits, count, uses }] }.
+ * `uses` is how often one is free: 1, "PB", "at will", "1/Short or Long Rest".
+ * A plain "prepared" list is always prepared. For a class or subclass that is
+ * what fixedSpells() reads; for anybody else `plain` puts it in here.
+ */
+export function knownSpells(row, level, plain = false) {
+  const fixed = [], choose = [];
+  const take = (list, known, at, uses) => { for (const s of Array.isArray(list) ? list : []) {
+    if (typeof s === 'string') fixed.push({ name: titleCase(s.split(/[|#]/)[0]), known, ...(uses ? { uses } : {}) });
+    else if (s?.choose) { const from = typeof s.choose === 'string' ? s.choose : s.choose.fromFilter || ''; choose.push({ at, count: Number(s.count) || 1, uses, from, ...spellFilter(from) }); }
+  } };
+  for (const kind of ['known', 'prepared', 'innate']) for (const [key, value] of Object.entries(row?.[kind] || {})) {
+    const at = key === '_' ? 0 : Number(key);
+    if (!(at <= level)) continue;
+    if (Array.isArray(value)) { if (kind !== 'prepared' || plain) take(value, kind === 'known', at, kind === 'innate' ? 'at will' : ''); continue; }
+    for (const [how, more] of Object.entries(value || {})) {
+      if (how === '_' || how === 'will') take(more, kind === 'known', at, how === 'will' ? 'at will' : '');
+      else if (how === 'ritual') take(more, false, at, 'ritual');
+      // What costs points ("resource") is for the feature's own text to explain.
+      else if (how === 'daily' || how === 'rest') for (const [n, list] of Object.entries(more || {})) take(list, false, at, how === 'rest' ? `${parseInt(n, 10)}/Short or Long Rest` : /^pb/i.test(n) ? 'PB' : parseInt(n, 10) || 1);
+    }
+  }
+  return { fixed, choose };
 }
 
 export function classGrantedSpells(klass, level) {
@@ -219,6 +288,9 @@ export function gearItem(name, catalog = []) {
     const base = withName(catalog, made[2]), magic = catalog.find(e => e.rarity && e.from && lower(e.name) === lower(made[1]));
     if (base && magic) return improved(base, magic, name);
     if (base && /\bfocus$/i.test(made[1])) return { ...everyday(base), name: `${base.name} (${made[1]})`, base: base.name };
+    // "Book (prayers)"
+    const plainly = withName(catalog, made[1]);
+    if (plainly && !plainly.rarity) return { ...everyday(plainly), name: `${plainly.name} (${made[2]})`, base: plainly.name };
   }
   return null;
 }
@@ -238,11 +310,22 @@ export function basesFor(item, catalog = []) {
 /** An inventory line for a magic item made from an everyday one: "+1 Longsword", "Flame Tongue (Longsword)". */
 export const madeFrom = (item, base) => (/^\+\d /.test(item.name) ? `${item.name.slice(0, 2)} ${base.name}` : `${item.name} (${base.name})`);
 
+const GOLD = { pp: 10, gp: 1, ep: 0.5, sp: 0.1, cp: 0.01 };
+/** An inventory as items and gold: commas, semicolons or new lines between things. */
 export function parseEquipment(text, catalog = []) {
   let gp = 0;
-  const items = String(text || '').split(/\n|,(?![^()]*\))|;/).map(s => s.replace(/^\s*(?:and\s+|[-•])?\s*/i, '').trim()).filter(Boolean).flatMap(s => {
-    if (/^\d+\s*gp$/i.test(s)) { gp += Number(s.match(/^\d+/)[0]); return []; }
-    const match = s.match(/^(\d+)\s+(.+)$/), qty = match ? Number(match[1]) : 1;
+  // A comma in a name the catalog knows ("Feather Token, Whip") doesn't end it.
+  const whole = new Set(catalog.filter(e => e.name.includes(',')).map(e => lower(e.name)));
+  const things = line => line.split(/,(?![^()]*\))|;/).map(s => s.replace(/^\s*(?:and\s+|[-•])?\s*/i, '').trim()).filter(Boolean).reduce((out, s) => {
+    const both = [out[out.length - 1], s].join(', ');
+    if (out.length && whole.has(lower(both.replace(/^\d+\s+/, '')))) out[out.length - 1] = both; else out.push(s);
+    return out;
+  }, []);
+  const items = String(text || '').split('\n').flatMap(things).flatMap(s => {
+    const coins = s.match(/^(\d+)\s*([psc]p|gp|ep)$/i);
+    if (coins) { gp += Number(coins[1]) * GOLD[lower(coins[2])]; return []; }
+    // "50 feet of hempen rope" is one thing, not fifty
+    const match = !/^\d+ (?:feet|foot|ft|yards?|inch(?:es)?|ounces?|pounds?|lbs?|pints?|gallons?|days?|weeks?)\b/i.test(s) && s.match(/^(\d+)\s+(.+)$/), qty = match ? Number(match[1]) : 1;
     const name = match ? match[2] : s;
     const item = gearItem(name, catalog);
     return [{ ...(item || {}), name: item?.name || name, qty }];
@@ -251,7 +334,7 @@ export function parseEquipment(text, catalog = []) {
     if (same) same.qty += item.qty; else rows.push(item);
     return rows;
   }, []);
-  return { items, gp };
+  return { items, gp: Math.round(gp * 100) / 100 };
 }
 
 export function armorWeight(armor) {
@@ -313,6 +396,8 @@ export function isTrained(item, weapons) {
   return (weapons || []).some(w => {
     const proficiency = lower(w);
     if (proficiency.includes('that have')) return category.includes('martial') && ((proficiency.includes('finesse') && props.includes('F')) || (proficiency.includes('light') && props.includes('L')));
+    // "martial ranged weapons", "melee martial weapons that don't have the two-handed or heavy property"
+    if (/\b(?:melee|ranged)\b.*weapons/.test(proficiency)) return category.includes('martial') && isRanged(item) === /\branged\b/.test(proficiency) && !(/that don.t have/.test(proficiency) && props.some(p => PROPERTIES[p] && proficiency.includes(lower(PROPERTIES[p]))));
     return category.includes(proficiency.replace(/ weapons?$/, '')) || lower(item.name).includes(proficiency);
   });
 }

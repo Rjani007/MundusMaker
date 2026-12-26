@@ -8,8 +8,8 @@
 // What a pick adds carries `pick: key`, so changing a choice takes the old
 // effect back and leaves everything else on the sheet alone.
 
-import { ABILITIES, ABILITY_NAMES, SKILLS, LANGUAGES, lower, unique, titleCase, canonSkill, classSkills, isAvailable,
-  spellProgression, classGrantedSpells, fixedSpells, availableSpells, classSpells, isTrained, isRanged, masteryOf, propertyWords } from './dndrules.js';
+import { ABILITIES, ABILITY_NAMES, SKILLS, LANGUAGES, lower, unique, titleCase, canonSkill, classSkills, isAvailable, finalAbilities, casterOf,
+  spellProgression, spellFilter, classGrantedSpells, fixedSpells, knownSpells, availableSpells, classSpells, isTrained, isRanged, masteryOf, propertyWords } from './dndrules.js';
 
 const SKILL_NAMES = SKILLS.map(([name]) => name);
 const CASTING = ['int', 'wis', 'cha'];
@@ -19,6 +19,9 @@ const castingAbility = (picks, key) => CASTING.find((a) => ABILITY_NAMES[a] === 
 // 5etools' names for "a tool of your choice", with ours for the list and the choice
 const ANY_TOOL = { anyArtisansTool: ['artisan', "Artisan's tools"], anyMusicalInstrument: ['instrument', 'Musical instrument'], anyGamingSet: ['gaming', 'Gaming set'], anyTool: ['', 'Tool'], choose: ['', 'Tool'] };
 const toolsOf = (kind, lib) => (kind ? lib.options?.tools?.[kind] : Object.values(lib.options?.tools || {}).flat()) || [];
+const toolWords = (row) => String(row?.tool || '').split(',').map((s) => s.trim()).filter(Boolean);
+/** The tools a species or feat trains outright. */
+const namedTools = (row) => toolWords(row).filter((t) => !ANY_TOOL[t]).map(titleCase);
 
 // Training that comes with a feature or an order.
 const TRAINING = { protector: { armor: ['heavy'], weapons: ['martial'] }, warden: { armor: ['medium'], weapons: ['martial'] } };
@@ -28,33 +31,45 @@ const MORE_LANGUAGES = { "thieves' cant": 1, 'deft explorer': 2 };
 const EXTRA_CANTRIP = { 'divine order': 'Thaumaturge', 'primal order': 'Magician' };
 const EXPERTISE = { Rogue: { 1: 2, 6: 4 }, Bard: { 2: 2, 9: 4 }, Ranger: { 2: 1, 9: 3 }, Wizard: { 2: 1 } };
 const SCHOLAR = ['Arcana', 'History', 'Investigation', 'Medicine', 'Nature', 'Religion'];
-const SCHOOLS = { a: 'abjuration', c: 'conjuration', d: 'divination', e: 'enchantment', v: 'evocation', i: 'illusion', n: 'necromancy', t: 'transmutation' };
+// These tables have questions of their own.
+const ASKED_APART = /^(?:metamagic|eldritch invocations|fighting style|pact boon)$/i;
 
 const atLevel = (table, level) => Math.max(0, ...Object.entries(table || {}).filter(([at]) => Number(at) <= level).map(([, n]) => Number(n) || 0));
+/** The tables of a class and its subclass that say how many maneuvers, runes or infusions somebody knows: [[row, table]]. */
+const optionTables = (...rows) => rows.flatMap((r) => (r?.optionalfeatureProgression || r?.progression?.optionalfeatureProgression || []).map((t) => [r, t])).filter(([, t]) => !ASKED_APART.test(t.name));
 export const subclassNamed = (klass, name) => (klass?.subclasses || []).find((s) => lower(s.name) === lower(name)) || null;
 /** From the user's own packs, whose features may ask for things nothing here knows about. */
 export const isImported = (row) => !!row?._pack && row._pack !== 'SRD 5.2';
-export const asksChoice = (f) => /choose|choice/i.test(f.text || '') && !/ability score improvement|subclass|expertise|scholar|spellcasting/i.test(f.name);
+// "A creature of your choice that you can see" is chosen on the spot, again and again; "two skills of your choice" once, for the character.
+const ON_THE_SPOT = /\b(?:creatures?|targets?|space|all(?:y|ies)|within|each time|whenever|whichever|every time|rage|raging|rolls?|die|dice|an? (?:bonus |magic |free )?action|actions?|reaction|turns?|until|surface|objects?|damage|hit points|scores?|if you|you do so|effects?|area|form|spell slot|dm|gm|when you (?:use|cast|hit|do|activate|make|take|finish|roll|enter|create|summon|expend|transform|miss|deal|succeed|score|fail)|for \d+ (?:minute|hour|round)s?|can choose to|at any time|appearance|lets you choose|looks? like)\b/i;
+const ANNOUNCING = /\(?(?:choose (?:the ability )?)?when (?:you|the \w+) (?:choose|select|adopt|join)s? th(?:is|e) [^,.)]*[,)]?/gi;
+/** The sentences of a feature or feat that ask for a choice about the character. */
+const lastingChoices = (text) => String(text || '').split(/(?<=[.:])\s+|\n/).map((s) => s.replace(ANNOUNCING, '')).filter((s) => /choose|choice/i.test(s) && !ON_THE_SPOT.test(s));
+// Features with questions of their own, and what every character is asked anyway.
+const ASKED = /ability score improvement|epic boon|subclass|expertise|scholar|spellcasting|fighting style|^languages?$/i;
 /** The feat behind "Magic Initiate; Cleric": its own name, and the part a background fixes. */
 export const featName = (name) => String(name || '').split(/[;(]/)[0].trim();
 const featDetail = (name) => String(name || '').match(/[;(]\s*([^)]+)/)?.[1]?.trim() || '';
 /** "Magic Initiate; Cleric" as people write it: "Magic Initiate (Cleric)". */
 export const featTitle = (name) => (featDetail(name) ? `${featName(name)} (${featDetail(name)})` : String(name || ''));
+const featNamed = (lib, name) => (lib.feats || []).find((f) => lower(f.name) === lower(featName(name)));
+
+/** The abilities an improvement's feat raises, for feats that cast their spells with that one. */
+export const raisedBy = (improvement) => Object.entries(improvement?.featAbilities || {}).filter(([, n]) => n > 0).map(([a]) => a);
 
 // ---------- whose choices ----------
 
 /** The character a creation draft describes so far. */
 export function whoIs(draft) {
-  const level = Math.max(1, Math.min(20, Number(draft.level) || 1)), { klass, background, species } = draft;
+  const level = Math.max(1, Math.min(20, Number(draft.level) || 1)), { background, species } = draft, subclass = level >= 3 ? subclassNamed(draft.klass, draft.subclassPick) : null, klass = casterOf(draft.klass, subclass);
   return {
-    klass, species, background, level, picks: draft.picks || {}, excludedSources: draft.excludedSources,
-    subclass: level >= 3 ? subclassNamed(klass, draft.subclassPick) : null,
-    trained: unique([...(background?.skills || []), ...(draft.backgroundSkillPicks || []), ...(draft.skillPicks || [])].map(canonSkill)), experts: [],
+    klass, species, background, level, subclass, picks: draft.picks || {}, excludedSources: draft.excludedSources, replaced: draft.replaced, abilities: finalAbilities(draft),
+    trained: unique([...(background?.skills || []), ...(species?.skills || []), ...(draft.backgroundSkillPicks || []), ...(draft.skillPicks || [])].map(canonSkill)), experts: [],
     feats: [
       { slot: 'origin', name: background?.feat || draft.originFeat, from: background?.name },
       { slot: 'versatile', name: species?.name === 'Human' ? draft.humanFeat : '', from: 'Versatile' },
       ...Object.entries(draft.improvements || {}).filter(([at, i]) => Number(at) <= level && i?.improvement === 'feat')
-        .map(([at, i]) => ({ slot: `level ${at}`, name: i.feat, from: `${klass?.name} ${at}` })),
+        .map(([at, i]) => ({ slot: `level ${at}`, name: i.feat, from: `${klass?.name} ${at}`, raised: raisedBy(i) })),
     ].filter((f) => f.name),
     languages: draft.languages || [], cantrips: draft.cantrips || [], spellbook: draft.spellbook || [],
   };
@@ -66,16 +81,18 @@ export function whoIs(draft) {
  * recorded may still be on the sheet.
  */
 export function whoOnSheet(data, klass, lib = {}) {
-  const picks = data.picks || {}, picked = new Set(Object.entries(picks).filter(([key]) => key !== 'expertise').flatMap(([, names]) => names));
-  const named = (rows, name) => (rows || []).find((r) => lower(r.name) === lower(name)) || null;
+  const picks = data.picks || {}, picksOf = (expert) => new Set(Object.entries(picks).filter(([key]) => isExpertise(key) === expert).flatMap(([, names]) => names)), picked = picksOf(false), honed = picksOf(true);
+  const named = (rows, name) => (rows || []).find((r) => lower(r.name) === lower(name)) || null, subclass = subclassNamed(klass, data.klass?.subclass);
+  // Whatever the sheet holds stays on offer, a book's older version included.
+  const { cantrips = [], prepared = [], spellbook = [] } = data.spellcasting || {}, held = [...Object.values(picks).flat(), ...cantrips, ...prepared, ...spellbook, ...(data.features || []).map((f) => f.name)];
   return {
-    klass, picks, level: Number(data.klass?.level) || 1, older: !(data.creation?.version >= 3), sheet: { level: Number(data.klass?.level) || 1, picks }, subclass: subclassNamed(klass, data.klass?.subclass),
+    klass: casterOf(klass, subclass), subclass, picks, level: Number(data.klass?.level) || 1, older: !(data.creation?.version >= 3), replaced: data.creation?.replaced || held, abilities: data.abilities, sheet: { level: Number(data.klass?.level) || 1, picks },
     species: named(lib.species, data.species?.name), background: named(lib.backgrounds, data.background?.name),
     trained: (data.skills || []).map((s) => s.key).filter((n) => !picked.has(n)),
-    experts: (data.skills || []).filter((s) => s.prof === 'expert' && !picks.expertise?.includes(s.key)).map((s) => s.key),
+    experts: (data.skills || []).filter((s) => s.prof === 'expert' && !honed.has(s.key)).map((s) => s.key),
     feats: (data.features || []).filter((f) => f.slot).map((f) => ({ slot: f.slot, name: f.name, from: f.source })),
     languages: (data.languages || []).filter((l) => !picks.languages?.includes(l)),
-    cantrips: data.spellcasting?.cantrips || [], spellbook: (data.spellcasting?.spellbook || []).filter((n) => !picks['subclass known']?.includes(n)),
+    cantrips, spellbook: spellbook.filter((n) => !picks['subclass known']?.includes(n)),
   };
 }
 
@@ -84,15 +101,40 @@ export function whoOnSheet(data, klass, lib = {}) {
 /** The names picked for one question that it still offers. */
 export const pickedFor = (ask, picks) => unique(picks?.[ask.key]).filter((n) => ask.options.some((o) => o.name === n && !o.off)).slice(0, ask.pick);
 
-// "level=0;1|class=Wizard|school=V", the way packs write a choice of spells
-function spellFilter(text) {
-  const want = Object.fromEntries(String(text).split('|').map((part) => { const [key, values] = part.split('='); return [lower(key), (values || '').split(';').map(lower)]; }));
-  return {
-    levels: (want.level || []).map(Number),
-    fits: (s) => (!want.class || (s.classes || []).some((c) => want.class.includes(lower(c))))
-      && (!want.school || want.school.some((x) => (SCHOOLS[x] || x) === lower(s.school)))
-      && (!/ritual/.test(want['components & miscellaneous'] || want.miscellaneous || '') || s.ritual),
-  };
+/** Expertise asks for skills somebody has, the other skill questions for new ones. */
+export const isExpertise = (key) => /expertise$/.test(key);
+
+/**
+ * The spells that species, backgrounds, classes, subclasses and feats from the
+ * user's packs bring: { key, title, from, group, lists, row, ability, raised }.
+ * `row` is the list that counts, of several the chosen one. The bundled rows
+ * need no reading: their spells are written out where they are asked for.
+ */
+function spellGivers(who, lib) {
+  const { klass, subclass, species, background, picks } = who, own = klass?.spellcasting?.ability || '';
+  const giver = (key, row, lists, from, more = {}) => (isImported(row) && lists?.length ? [{ key, title: row.name, from, group: 'spells', lists, row: lists.length > 1 ? lists.find((l) => l.name === picks[more.list || `${key} list`]?.[0]) : lists[0], ability: '', ...more }] : []);
+  return [
+    ...giver('species', species, species?.additionalSpells, species?.name, { group: 'species' }),
+    ...giver('background', background, background?.additionalSpells, background?.name, { group: 'background' }),
+    ...giver('class', klass, klass?.progression?.additionalSpells, klass?.name, { ability: own }),
+    ...giver('subclass', subclass, subclass?.additionalSpells, subclass?.name, { ability: subclass?.ability || own, list: 'spell list' }),
+    ...who.feats.flatMap((f) => { const row = featNamed(lib, f.name); return lower(row?.name) === 'magic initiate' ? [] : giver(f.slot, row, row?.additionalSpells, f.from, { raised: f.raised }); }),
+  ];
+}
+/** Is this the class's or subclass's own list? Its spells are the class's, ready to cast like any other. */
+const ofClass = (g) => ['class', 'subclass'].includes(g.key);
+/** The ability a list is cast with: its own, its class's, or else the one chosen for it. */
+const setAbility = (g) => (ABILITIES.includes(g.row?.ability) ? g.row.ability : g.ability);
+const givenAbility = (g, picks) => setAbility(g) || castingAbility(picks, `${g.key} ability`);
+/** Everything on the class list for this character: its subclass's and feats' additions too. */
+export const spellList = (who, lib) => classSpells(lib, who.klass, who.level, who, { subclass: who.subclass, rows: spellGivers(who, lib).map((g) => g.row).filter(Boolean) });
+
+const plural = (word, n) => (n > 1 ? `${word}s` : word);
+/** One of several spell lists in a few words, for choosing between them. */
+function listText(l) {
+  const lines = Object.entries(l.prepared || {}).filter(([, names]) => Array.isArray(names)).map(([at]) => `Level ${at}: ${fixedSpells([{ prepared: { [at]: l.prepared[at] } }], 20).join(', ')}`);
+  const given = knownSpells(l, 20).fixed.map((s) => s.name), listed = Object.values(l.expanded || {}).flat().filter((s) => typeof s === 'string').map((s) => titleCase(s.split(/[|#]/)[0]));
+  return [...lines, unique(given).join(', '), listed.length ? `On your spell list: ${unique(listed).join(', ')}` : ''].filter(Boolean).join('\n');
 }
 
 const dealsDamage = (s) => /\d+d\d+ (?:\w+ )?damage/i.test(s.text || '');
@@ -138,9 +180,13 @@ export function asksFor(who, lib = {}) {
   }
 
   // tools
-  const anyTools = String(background?.tool || '').split(',').map((s) => s.trim()).filter((s) => ANY_TOOL[s]);
-  if (anyTools.length) add('background tool', anyTools.length === 1 ? ANY_TOOL[anyTools[0]][1] : 'Tools', background.name,
-    anyTools.flatMap((t) => toolsOf(ANY_TOOL[t][0], lib)).map((name) => ({ name })), anyTools.length, { group: 'background', list: true, give: (tools) => ({ tools }) });
+  const toolAsk = (key, title, row, from, group) => {
+    const any = toolWords(row).filter((t) => ANY_TOOL[t]), choices = row?.toolChoices || [], kinds = [...any, ...choices.flatMap((c) => c.from)], pick = choices.reduce((n, c) => n + c.count, any.length);
+    const what = unique(kinds).length === 1 && ANY_TOOL[kinds[0]] ? ANY_TOOL[kinds[0]][1] : plural('Tool', pick);
+    add(key, title ? `${title} · ${lower(what)}` : what, from, unique(kinds.flatMap((t) => (ANY_TOOL[t] ? toolsOf(ANY_TOOL[t][0], lib) : [titleCase(t)]))).map((name) => ({ name })), pick, { group, list: true, give: (tools) => ({ tools }) });
+  };
+  toolAsk('background tool', '', background, background?.name, 'background');
+  if (isImported(species)) toolAsk('species tool', '', species, species.name, 'species');
   const kits = klass?.progression?.startingProficiencies?.toolProficiencies || [], anyKits = kits.flatMap((k) => Object.entries(k).filter(([t]) => ANY_TOOL[t]));
   if (anyKits.length) add('class tools', anyKits.length === 1 ? `${ANY_TOOL[anyKits[0][0]][1]}${anyKits[0][1] > 1 ? 's' : ''}` : 'Tool or instrument', `${klass.name} 1`,
     known(anyKits.flatMap(([t]) => toolsOf(ANY_TOOL[t][0], lib)).map((name) => ({ name })), chosen('background tool')), Math.max(...anyKits.map(([, n]) => Number(n) || 1)), { list: true, give: (tools) => ({ tools }) });
@@ -148,7 +194,7 @@ export function asksFor(who, lib = {}) {
   // features that name their options, like Divine Order and Hunter's Prey
   for (const f of features.filter((x) => x.options && x.pick)) add(lower(f.name), f.name, `${f.from} ${f.level}`, f.options, f.pick, {
     swap: /finish a (?:short|long)/i.test(f.text || '') ? 'rest' : '',
-    give: ([name]) => ({ ...TRAINING[lower(name)], features: [{ name: `${f.name}: ${name}`, replaces: f.name, source: `${f.from} ${f.level}`, text: f.options.find((o) => o.name === name).text }] }),
+    give: (names) => ({ ...TRAINING[lower(names[0])], features: [{ name: `${f.name}: ${names.join(', ')}`, replaces: f.name, source: `${f.from} ${f.level}`, text: names.map((name) => `${names.length > 1 ? `${name}. ` : ''}${f.options.find((o) => o.name === name).text}`).join('\n\n') }] }),
   });
   if (has('elemental affinity') && !subclass?._source) {
     const f = has('elemental affinity');
@@ -157,10 +203,11 @@ export function asksFor(who, lib = {}) {
   }
 
   // fighting styles
-  const styles = feats.filter((f) => f.category === 'Fighting Style'), styleRows = features.filter((f) => /fighting style$/i.test(f.name));
+  const styles = feats.filter((f) => f.category === 'Fighting Style'), styleRows = features.filter((f) => /fighting style$/i.test(f.name) && /choose|choice/i.test(f.text || ''));
   for (const f of styleRows) {
     const key = lower(f.name), others = unique([...styleRows.filter((x) => x !== f).flatMap((x) => picks[lower(x.name)] || []), ...who.feats.map((x) => x.name)]);
-    const options = [...known(styles.map(({ name, text }) => ({ name, text })), others), ...(f.pick ? [] : f.options || [])];
+    // One that names its styles ("Dueling, Two-Weapon Fighting") offers no others.
+    const said = styles.filter((s) => f.text.includes(s.name)), options = [...known((said.length > 1 ? said : styles).map(({ name, text }) => ({ name, text })), others), ...(f.pick ? [] : f.options || [])];
     add(key, f.name, `${f.from} ${f.level}`, options, 1, { swap: klass.name === 'Fighter' ? 'level' : '',
       give: ([name]) => ({ features: [{ name, source: 'Fighting Style', text: options.find((o) => o.name === name).text }] }) });
     const list = { 'Blessed Warrior': ['Cleric', 'cha'], 'Druidic Warrior': ['Druid', 'wis'] }[chosen(key)[0]];
@@ -182,34 +229,46 @@ export function asksFor(who, lib = {}) {
     });
   }
 
-  // skills
-  const skillAsk = (key, title, from, names, pick, extra = {}) => {
-    const mine = unique([...who.trained, ...asks.filter((a) => a.skill && a.key !== 'expertise').flatMap((a) => chosen(a.key))]);
+  // skills. `gifts`: the feats from packs, which say what they train; `sure`: the skills nobody has to choose
+  const gifts = who.feats.map((f) => ({ ...f, row: featNamed(lib, f.name) })).filter((f) => isImported(f.row));
+  const sure = [...who.trained, ...gifts.flatMap((f) => f.row.skills || []), ...features.flatMap((f) => f.gives?.skills || [])];
+  const skillAsk = (key, title, from, names, pick, { again, ...extra } = {}) => {
+    // `again`: doubling the bonus helps with a skill somebody has already, too
+    const mine = again ? [] : unique([...sure, ...asks.filter((a) => a.skill).flatMap((a) => chosen(a.key))]);
+    // Somebody who has them all already chooses another skill instead.
+    if (names.filter((n) => !mine.includes(n)).length < pick) names = unique([...names, ...SKILL_NAMES]);
     add(key, title, from, known(names.map((name) => ({ name })), mine), pick, { group: 'skills', list: true, skill: true, give: (picked) => ({ skills: picked.filter((n) => SKILL_NAMES.includes(n)), tools: picked.filter((n) => !SKILL_NAMES.includes(n)) }), ...extra });
   };
   if (species?.name === 'Human') skillAsk('species skill', 'Skillful', 'Human', SKILL_NAMES, 1);
   if (species?.name === 'Elf') skillAsk('species skill', 'Keen Senses', 'Elf', ['Insight', 'Perception', 'Survival'], 1);
+  const skillsFrom = (key, row, from) => (row.skillChoices || []).forEach((c, i) => skillAsk(`${key}${i ? ` ${i + 1}` : ''}`, `${row.name} · ${plural('skill', c.count)}`, from, c.from, c.count, c.expert ? { again: true, give: (skills) => ({ skills, expert: skills }) } : {}));
+  if (isImported(species)) skillsFrom('species skill', species, species.name);
+  for (const f of gifts) skillsFrom(`${f.slot} skills`, f.row, f.from);
+  for (const f of features) skillsFrom(`${lower(f.name)} skills`, f, `${f.from} ${f.level}`);
   if (klass?.name === 'Barbarian' && has('primal knowledge')) skillAsk('primal knowledge', 'Primal Knowledge', 'Barbarian 3', classSkills(klass), 1);
-  if (klass?.name === 'Bard' && has('bonus proficiencies')) skillAsk('bonus proficiencies', 'Bonus Proficiencies', `${subclass.name} 3`, SKILL_NAMES, 3);
+  if (klass?.name === 'Bard' && has('bonus proficiencies') && !isImported(subclass)) skillAsk('bonus proficiencies', 'Bonus Proficiencies', `${subclass.name} 3`, SKILL_NAMES, 3);
 
   // class options from a table: Metamagic, then the subclass's spell list
-  const optional = (name) => { const row = (klass?.progression?.optionalfeatureProgression || []).find((x) => x.name === name)?.progression; return Array.isArray(row) ? row[level - 1] || 0 : atLevel(row, level); };
+  const byTable = (row) => (Array.isArray(row) ? row[level - 1] || 0 : atLevel(row, level)), optional = (name) => byTable((klass?.progression?.optionalfeatureProgression || []).find((x) => x.name === name)?.progression);
   add('metamagic', 'Metamagic', 'Sorcerer', lib.options?.metamagic || [], optional('Metamagic'),
     { swap: 'level', give: (names) => ({ features: names.map((name) => ({ name, source: 'Metamagic', text: lib.options.metamagic.find((m) => m.name === name).text })) }) });
+  // maneuvers, runes and infusions, from packs
+  for (const [row, table] of optionTables(klass, subclass)) {
+    const options = (lib.options?.more || []).filter((o) => ok(o) && o.types.some((x) => [table.featureType].flat().includes(x))).map((o) => ({ name: o.name, text: o.text, off: o.level > level ? `Needs level ${o.level}` : '' }));
+    add(lower(table.name), table.name, row.name, options, byTable(table.progression), { swap: 'level', give: (names) => ({ features: names.map((name) => ({ name, source: table.name, text: options.find((o) => o.name === name).text })) }) });
+  }
   const lists = subclass?.additionalSpells || [];
   if (lists.length > 1 && lists.every((l) => l.name)) {
     const row = features.find((f) => f.from === subclass.name && lower(f.name) === `${lower(subclass.name)} spells`);
-    const byLevel = (l) => Object.entries(l.prepared || {}).filter(([, names]) => Array.isArray(names)).map(([at]) => [at, fixedSpells([{ prepared: { [at]: l.prepared[at] } }], 20)]);
-    const text = (l) => byLevel(l).map(([at, names]) => `Level ${at}: ${names.join(', ')}`).join('\n');
-    add('spell list', /^circle of the land$/i.test(subclass.name) ? 'Land' : `${subclass.name} spells`, subclass.name, lists.map((l) => ({ name: l.name, text: text(l) })), 1, {
+    add('spell list', /^circle of the land$/i.test(subclass.name) ? 'Land' : `${subclass.name} spells`, subclass.name, lists.map((l) => ({ name: l.name, text: listText(l) })), 1, {
       swap: /finish a long rest/i.test(row?.text || '') ? 'rest' : '',
-      give: ([name]) => (row ? { features: [{ name: `${row.name}: ${name}`, replaces: row.name, source: `${subclass.name} ${row.level}`, text: `${/finish a long rest/i.test(row.text) ? 'You can choose another land whenever you finish a Long Rest.\n' : ''}${text(lists.find((l) => l.name === name))}` }] } : {}),
+      give: ([name]) => (row ? { features: [{ name: `${row.name}: ${name}`, replaces: row.name, source: `${subclass.name} ${row.level}`, text: `${/finish a long rest/i.test(row.text) ? 'You can choose another land whenever you finish a Long Rest.\n' : ''}${listText(lists.find((l) => l.name === name))}` }] } : {}),
     });
   }
 
   // spells a subclass lets you choose
   for (const [kind, label] of [['prepared', 'spells'], ['known', 'extra spells']]) {
-    const asked = lists.filter((l) => lists.length === 1 || !l.name).flatMap((l) => Object.entries(l[kind] || {})).filter(([at, names]) => /^\d+$/.test(at) && Number(at) <= level && Array.isArray(names))
+    const asked = lists.filter((l) => lists.length === 1 || !l.name || l.name === chosen('spell list')[0]).flatMap((l) => Object.entries(l[kind] || {})).filter(([at, names]) => /^\d+$/.test(at) && Number(at) <= level && Array.isArray(names))
       .flatMap(([at, names]) => names.filter((s) => s?.choose).map((s) => ({ at: Number(at), n: Number(s.count) || 1, ...spellFilter(typeof s.choose === 'string' ? s.choose : s.choose.fromFilter || '') })));
     if (!asked.length || !asked.some((a) => a.levels.length)) continue;
     const top = (n) => spellProgression(klass, n).maxLevel, book = klass.name === 'Wizard' && kind === 'known', first = asked[0];
@@ -217,7 +276,23 @@ export function asksFor(who, lib = {}) {
     const named = features.find((f) => f.from === subclass.name && f.level === first.at && /choice|choose/i.test(f.text || '') && /spell/i.test(f.text || ''));
     spellAsk(`subclass ${kind}`, named?.name || `${subclass.name} ${label}`, `${subclass.name} ${first.at}`,
       spells.filter((s) => s.level <= highest && (s.level ? !book || !who.spellbook.includes(s.name) : !book && asked.some((a) => a.levels.includes(0))) && asked.some((a) => a.fits(s))), asked.reduce((n, a) => n + a.n, 0),
-      { swap: book ? '' : 'level', give: (names) => (book ? { book: names } : { prepared: names.filter((n) => spellLevel(n)), innate: innate(names.filter((n) => spellLevel(n) === 0), named?.name || subclass.name, klass.spellcasting?.ability || '') }) });
+      { swap: book ? '' : 'level', give: (names) => (book ? { book: names } : { prepared: names.filter((n) => spellLevel(n)), innate: innate(names.filter((n) => spellLevel(n) === 0), named?.name || subclass.name, subclass.ability || klass.spellcasting?.ability || '') }) });
+  }
+
+  // spells of a species, class or feat from a pack: which list, cast with what, and those to choose
+  for (const g of spellGivers(who, lib)) {
+    if (g.key === 'subclass') continue;
+    if (g.lists.length > 1) add(`${g.key} list`, `${g.title} · spells`, g.from, g.lists.map((l) => ({ name: l.name, text: listText(l) })), 1, { group: g.group });
+    if (!g.row) continue;
+    const { fixed, choose } = knownSpells(g.row, level, !ofClass(g)), sets = [...new Set(choose.map((c) => `${c.from}|${c.uses}`))].map((key) => choose.filter((c) => `${c.from}|${c.uses}` === key));
+    // Some feats cast with the ability they raise.
+    const raised = CASTING.filter((a) => g.raised?.includes(a)), able = CASTING.filter((a) => !g.row.ability?.choose || g.row.ability.choose.includes(a));
+    if (!setAbility(g) && (fixed.length || choose.length)) add(`${g.key} ability`, `${g.title} · spellcasting ability`, g.from,
+      able.map((a) => ({ name: ABILITY_NAMES[a], off: raised.length && !raised.includes(a) ? `${g.title} raised ${ABILITY_NAMES[raised[0]]}` : '' })), 1, { group: g.group });
+    sets.forEach(([c, ...more], i) => {
+      const count = more.reduce((n, x) => n + x.count, c.count), fits = spells.filter((s) => c.fits(s) && (!c.levels.length || c.levels.includes(s.level)) && !fixed.some((f) => lower(f.name) === lower(s.name)));
+      spellAsk(`${g.key} spells${i ? ` ${i + 1}` : ''}`, `${g.title} · ${plural(c.levels.every((n) => n === 0) && c.levels.length ? 'cantrip' : 'spell', count)}`, g.from, fits, count, { give: (names) => ({ innate: innate(names, g.title, givenAbility(g, picks), c.uses) }) });
+    });
   }
 
   // Warlock: invocations and what they open, then Mystic Arcanum
@@ -277,15 +352,47 @@ export function asksFor(who, lib = {}) {
     spellAsk(key('spell'), `${source} · level 1 spell`, f.from, rows.filter((s) => s.level === 1), 1, { give: (names) => ({ innate: innate(names, source, castingAbility(picks, key('ability')), 1) }) });
   }
 
+  for (const f of features) if (f.toolChoices) toolAsk(`${lower(f.name)} tools`, f.name, f, `${f.from} ${f.level}`, 'skills');
+  for (const f of gifts) {
+    toolAsk(`${f.slot} tools`, f.row.name, f.row, f.from, 'skills');
+    add(`${f.slot} save`, `${f.row.name} · saving throws`, f.from, known((f.row.saveChoices || []).map((a) => ({ name: ABILITY_NAMES[a] })), (klass?.saves || []).map((a) => ABILITY_NAMES[a])), 1, { give: ([name]) => ({ saves: ABILITIES.filter((a) => ABILITY_NAMES[a] === name) }) });
+  }
+
   // expertise and languages come last: they depend on the skills above
-  const trained = unique([...who.trained, ...asks.filter((a) => a.skill).flatMap((a) => chosen(a.key))]).filter((n) => SKILL_NAMES.includes(n));
+  const trained = unique([...sure, ...asks.filter((a) => a.skill).flatMap((a) => chosen(a.key))]).filter((n) => SKILL_NAMES.includes(n));
   // An older sheet has the expertise its class gave so far, just not as picks.
   const table = EXPERTISE[klass?.name], credited = who.older ? Math.max(0, Math.min(who.experts.length, atLevel(table, who.sheet.level) - (who.sheet.picks.expertise?.length || 0))) : 0;
   add('expertise', klass?.name === 'Wizard' ? 'Scholar · Expertise' : 'Expertise', klass?.name, known(trained.filter((n) => klass?.name !== 'Wizard' || SCHOLAR.includes(n)).map((name) => ({ name })), who.experts),
     atLevel(table, level) - credited, { group: 'skills', list: true, skill: true, give: (expert) => ({ expert }) });
+  for (const f of gifts) add(`${f.slot} expertise`, `${f.row.name} · Expertise`, f.from, known(trained.map((name) => ({ name })), [...who.experts, ...gifts.flatMap((g) => g.row.expert || []), ...asks.filter((a) => isExpertise(a.key)).flatMap((a) => chosen(a.key))]),
+    f.row.expertChoices || 0, { group: 'skills', list: true, skill: true, give: (expert) => ({ expert }) });
   const more = features.reduce((n, f) => n + (MORE_LANGUAGES[lower(f.name)] || 0), 0), spoken = [...who.languages, 'Common', ...features.map((f) => FEATURE_LANGUAGES[lower(f.name)])];
   if (more) add('languages', more > 1 ? 'More languages' : 'One more language', klass.name, known([...LANGUAGES.standard, ...LANGUAGES.rare].map((name) => ({ name })), spoken), more, { group: 'skills', list: true, give: (languages) => ({ languages }) });
   return asks;
+}
+
+/** Is what this sentence asks for one of these questions? */
+const answers = (asks, s) => asks.some((a) => (/ability$/.test(a.key) && /ability/i.test(s)) || (/save$/.test(a.key) && /saving throw|ability/i.test(s)) || (/tools?$/.test(a.key) && /tool|instrument|gaming set/i.test(s))
+  || (a.skill && /skill|expertise/i.test(s)) || ((a.spells || / list$/.test(a.key)) && /spell|cantrip/i.test(s)));
+
+/**
+ * What the user's packs ask for in words only: features of the species, class
+ * and subclass (`from`) that want a choice about the character which none of
+ * the questions covers. The creator and the level-up keep the answer as a note.
+ */
+export function notedFeatures(who, lib) {
+  const asks = asksFor(who, lib), tables = optionTables(who.klass, who.subclass).map(([, t]) => lower(t.name).replace(/s$/, ''));
+  const asked = (row, s) => tables.some((t) => lower(s).includes(t)) || answers(asks.filter((a) => String(a.from).startsWith(row.name)), s);
+  return [[who.species, who.species?.traits], [who.klass, who.klass?.features], [who.subclass, who.subclass?.features]].filter(([row]) => isImported(row)).flatMap(([row, list]) => (list || [])
+    .filter((f) => !(f.level > who.level) && !f.options && !ASKED.test(f.name) && lastingChoices(f.text).some((s) => !asked(row, s))).map((f) => ({ ...f, from: row.name })));
+}
+
+/** Does the feat in this slot want a choice about the character that no question covers? */
+export function notedFeat(who, lib, slot) {
+  const row = featNamed(lib, who.feats.find((f) => f.slot === slot)?.name);
+  if (!isImported(row)) return false;
+  const asks = asksFor(who, lib).filter((a) => a.key.startsWith(`${slot} `));
+  return lastingChoices(row.text).some((s) => !answers(asks, s));
 }
 
 // ---------- checking picks ----------
@@ -358,12 +465,21 @@ export function effectsOf(who, lib) {
     for (const k of LISTS) out[k] = unique([...out[k], ...(gives[k] || [])]);
     if (gives.size) out.size = gives.size;
     if (gives.speed) out.speed = gives.speed;
-    for (const k of ['features', 'innate']) out[k].push(...(gives[k] || []).map((x) => ({ ...x, pick: key })));
+    for (const k of ['features', 'innate']) out[k].push(...(gives[k] || []).map((x) => (key ? { ...x, pick: key } : x)));
   };
   take({ tools: classTools(who.klass) });
   for (const f of [...(who.klass?.features || []), ...(who.subclass?.features || [])].filter((x) => x.level <= who.level)) {
     const name = lower(f.name);
     take({ saves: FEATURE_SAVES[name], languages: FEATURE_LANGUAGES[name] ? [FEATURE_LANGUAGES[name]] : [] });
+    // what a pack's feature trains, read from its text
+    if (f.gives) take(f.gives);
+  }
+  // What a species or feat from a pack gives outright, then the spells that need no choosing.
+  for (const row of [who.species, ...who.feats.map((f) => featNamed(lib, f.name))].filter(isImported)) take({ skills: row.skills, tools: namedTools(row), armor: row.armor, weapons: row.weapons, expert: row.expert });
+  for (const g of spellGivers(who, lib)) {
+    const spells = knownSpells(g.row, who.level, !ofClass(g)).fixed.map(({ name, known, uses }) => { const s = (lib.spells || []).find((x) => lower(x.name) === lower(name)); return { name: s?.name || name, level: s?.level, known, uses }; });
+    const ready = spells.filter((s) => s.known && s.level > 0 && ofClass(g)), bySlot = ofClass(g) || !g.row ? [] : fixedSpells([g.row], 0, '', spellProgression(who.klass, who.level).maxLevel);
+    take({ prepared: [...ready.map((s) => s.name), ...bySlot], innate: spells.filter((s) => !ready.includes(s)).map(({ name, level, uses }) => ({ name, level, ability: givenAbility(g, who.picks), source: g.title, ...(uses ? { uses } : {}) })) });
   }
   for (const ask of asksFor(who, lib)) { const names = pickedFor(ask, who.picks); if (names.length && ask.give) take(ask.give(names), ask.key); }
   return out;
@@ -371,7 +487,7 @@ export function effectsOf(who, lib) {
 
 /** Cantrips, prepared spells and slots at this level, with the extra cantrip two orders give. */
 export function spellCounts(who) {
-  const p = spellProgression(who.klass, who.level), extra = Object.entries(EXTRA_CANTRIP).some(([key, name]) => who.picks[key]?.[0] === name) ? 1 : 0;
+  const p = spellProgression(who.klass, who.level, who.abilities), extra = Object.entries(EXTRA_CANTRIP).some(([key, name]) => who.picks[key]?.[0] === name) ? 1 : 0;
   return { ...p, cantrips: p.cantrips + extra };
 }
 
@@ -381,10 +497,12 @@ export function alwaysPrepared(who, lib, effects = effectsOf(who, lib)) {
     .map((n) => (lib.spells || []).find((s) => lower(s.name) === lower(n))?.name || n);
 }
 
-/** The spells a character may prepare at its level, the ones it always has, and how many of each to choose. */
+/** The spells a character may prepare at its level (`leveled`), learn for a spellbook (`learnable`) and always has (`grants`), and how many of each to choose. */
 export function levelSpells(who, lib) {
-  const counts = spellCounts(who), grants = alwaysPrepared(who, lib), rows = classSpells(lib, who.klass, who.level, who);
-  return { counts, grants, cantrips: rows.filter((s) => !s.level), leveled: rows.filter((s) => s.level && !grants.includes(s.name)) };
+  const counts = spellCounts(who), grants = alwaysPrepared(who, lib), rows = spellList(who, lib);
+  // A spell a Wizard has mastered is always prepared, and still one for the spellbook.
+  const mastered = Object.values(who.picks).flat(), leveled = rows.filter((s) => s.level && !grants.includes(s.name));
+  return { counts, grants, cantrips: rows.filter((s) => !s.level), leveled, learnable: rows.filter((s) => leveled.includes(s) || (s.level && mastered.includes(s.name))) };
 }
 
 const same = (a, b) => lower(a) === lower(b);

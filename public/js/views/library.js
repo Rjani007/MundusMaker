@@ -16,6 +16,11 @@ function invalidateAll() {
   invalidateCreatorData(); // the wizard's merged class/species/spell lists
 }
 
+const KINDS = { monster: ['creature', 'creatures'], class: ['class', 'classes'], classFeature: ['class feature', 'class features'], subclass: ['subclass', 'subclasses'],
+  subclassFeature: ['subclass feature', 'subclass features'], race: ['species', 'species'], optionalfeature: ['class option', 'class options'] };
+/** What a pack holds, in words: "30 classes, 1 feat". */
+const contents = (meta) => Object.entries(meta.counts || {}).map(([kind, n]) => `${n} ${(KINDS[kind] || [kind, `${kind}s`])[n === 1 ? 0 : 1]}`).join(', ');
+
 export function render(container) {
   if (!state.gm) {
     container.append(el('div', { class: 'page' }, el('div', { class: 'notice warn' }, 'The library is a GM area — switch to GM view first.')));
@@ -123,7 +128,7 @@ export function render(container) {
       listWrap.append(rowEl);
       if (expanded === row) {
         const detail = tab === 'spell'
-          ? [`${row.castingTime} · ${row.range} · ${row.duration}`, row.components ? `Components: ${row.components}` : '', row.text, row.higherLevel ? `At higher levels. ${row.higherLevel}` : ''].filter(Boolean).join('\n\n')
+          ? [`${row.castingTime} · ${row.range} · ${row.duration}`, row.components ? `Components: ${row.components}` : '', row.text, row.higherLevel].filter(Boolean).join('\n\n')
           : tab === 'item'
             ? [[row.attune, ...itemFacts(row).map(([label, value]) => `${label} ${value}`)].filter(Boolean).join(' · '), row.text].filter(Boolean).join('\n\n')
             : `${(row.size || []).join?.('/') || ''} — use “+ Add to world” for the full statblock.`;
@@ -149,7 +154,8 @@ export function render(container) {
     for (const p of packs) {
       packsWrap.append(el('div', { class: 'row small', style: 'margin-top:4px' },
         el('strong', {}, p.name),
-        el('span', { class: 'muted' }, Object.entries(p.counts || {}).map(([k, n]) => `${n} ${k}${n === 1 ? '' : 's'}`).join(', ')),
+        el('span', { class: 'muted' }, contents(p)),
+        p.download && !(p.format >= 2) ? el('span', { class: 'muted' }, 'Made by an older version: download it again to use all of it in the character creator.') : null,
         el('span', { class: 'spacer' }),
         el('button', {
           class: 'ghost danger small',
@@ -170,7 +176,7 @@ export function render(container) {
         const data = JSON.parse(await f.text());
         const meta = await api.importLibraryPack(f.name.replace(/\.json$/i, ''), data);
         invalidateAll();
-        toast(`Imported “${meta.name}” (${Object.entries(meta.counts).map(([k, n]) => `${n} ${k}s`).join(', ')})`);
+        toast(`Imported “${meta.name}” (${contents(meta)})`);
         renderPacks();
         renderList();
       } catch (err) {
@@ -223,7 +229,7 @@ export function render(container) {
           confirmUse: true,
         });
         invalidateAll();
-        status.textContent = `Imported ${Object.entries(meta.counts || {}).map(([k, n]) => `${n} ${k}`).join(', ')}.`;
+        status.textContent = `Imported ${contents(meta)}.`;
         toast(`Downloaded and imported “${meta.name}”`);
         await renderPacks();
         renderList();

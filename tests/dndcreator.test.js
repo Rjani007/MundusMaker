@@ -4,7 +4,7 @@
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
 const load = require('./module-loader');
-const { dndLibrary, seeded } = require('./dndlibrary');
+const { dndLibrary, seeded, levelsLikeBuilding } = require('./dndlibrary');
 
 let lib, rules, choices, build, drafts, auto, levels;
 before(async () => {
@@ -35,68 +35,8 @@ test('choices made before "Build one for me" stay', () => {
   assert.deepEqual(draft.picks.lineage, ['Drow']); assert.deepEqual(draft.picks['divine order'], ['Thaumaturge']); assert.ok(draft.skillPicks.includes('Medicine'));
 });
 
-/** The same choices as a level-up asks them, answered at random. */
-function levelOnce(sheet, klass, draft, rng) {
-  const to = sheet.klass.level + 1, made = { hpMethod: 'average', picks: {}, cantrips: [...(sheet.spellcasting?.cantrips || [])], prepared: [...(sheet.spellcasting?.prepared || [])], newSpells: [] };
-  const fill = (names, count, have) => { const out = [...have], rest = names.filter((n) => !out.includes(n)); while (out.length < count && rest.length) out.push(...rest.splice(Math.floor(rng() * rest.length), 1)); return out; };
-  if (to === 3) made.subclass = klass.subclasses[0].name;
-  const needs = levels.advancementRequirements(sheet, klass, made.subclass || sheet.klass.subclass);
-  if (needs.abilityOrFeat && (needs.epic || to === 8)) {
-    const feats = lib.feats.filter((f) => build.eligibleFeat(f, { ...sheet, caster: !!klass.spellcasting }, to) && (!needs.epic || f.category === 'Epic Boon')), feat = feats[Math.floor(rng() * feats.length)], from = feat.ability?.[0]?.choose?.from || [];
-    Object.assign(made, { improvement: 'feat', feat: feat.name, featAbilities: from.length ? { [from.find((a) => sheet.abilities[a] < 20)]: 1 } : {} });
-  } else if (needs.abilityOrFeat) {
-    const increases = {}; let left = 2;
-    for (const a of [...klass.primaryAbility, 'con', 'dex', 'wis', 'str', 'int', 'cha']) while (left && sheet.abilities[a] + (increases[a] || 0) < 20) { increases[a] = (increases[a] || 0) + 1; left--; }
-    Object.assign(made, { improvement: 'asi', abilityIncreases: increases });
-  }
-  for (let turn = 0; turn < 40; turn++) {
-    const { now, next } = levels.levelling(sheet, klass, made, lib); next.picks = choices.nextPicks(now, next, lib);
-    if (klass.spellcasting) {
-      const { counts, cantrips, leveled } = choices.levelSpells(next, lib), book = sheet.spellcasting.spellbook, names = (rows) => rows.map((s) => s.name);
-      made.cantrips = fill(names(cantrips), counts.cantrips, made.cantrips);
-      if (book) made.newSpells = fill(names(leveled).filter((n) => !book.includes(n)), 2, made.newSpells);
-      const known = names(leveled).filter((n) => !book || [...book, ...made.newSpells, ...(next.picks['subclass known'] || [])].includes(n));
-      made.prepared = fill(known, counts.prepared, made.prepared.filter((n) => known.includes(n)));
-    }
-    const ask = levels.levelAsks(sheet, klass, made, lib).find((a) => a.why !== 'swap' && choices.pickedFor(a, next.picks).length < a.need);
-    if (!ask) break;
-    const have = choices.pickedFor(ask, next.picks);
-    made.picks[ask.key] = [...have, ...fill(ask.options.filter((o) => !o.off && !have.includes(o.name)).map((o) => o.name), 1, [])];
-  }
-  if (needs.abilityOrFeat) draft.improvements[to] = { improvement: made.improvement, abilityIncreases: made.abilityIncreases, feat: made.feat, featAbilities: made.featAbilities };
-  if (to === 3) draft.subclassPick = made.subclass;
-  return made;
-}
-
-/** A sheet without the parts that only record how it was made, in one order. */
-function plain(sheet) {
-  const { advancement, creation, spellDetails, ...d } = structuredClone(sheet), sorted = (list) => list.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).sort();
-  delete d.klass.plannedSubclass;
-  d.features = sorted(d.features.map((f) => [f.name, f.source, f.pick, f.slot, f.text])); d.attacks = sorted(d.attacks.map((a) => [a.name, a.bonus, a.damage, a.notes]));
-  for (const key of ['innateSpells', 'languages', 'saves', 'skills']) d[key] = sorted(d[key]);
-  for (const key of Object.keys(d.proficiencies)) d.proficiencies[key] = sorted(d.proficiencies[key]);
-  if (d.spellcasting) for (const key of ['cantrips', 'prepared', 'alwaysPrepared', 'spellbook']) if (d.spellcasting[key]) d.spellcasting[key] = sorted(d.spellcasting[key]);
-  d.picks = Object.fromEntries(Object.entries(d.picks).sort().map(([k, v]) => [k, sorted(v)]));
-  return d;
-}
-
 test('nineteen level-ups give the same sheet as building the character at that level, for every class', () => {
-  for (const klass of lib.classes) {
-    const rng = seeded(klass.name.length * 31), draft = drafted(klass.name, 1);
-    draft.improvements = {};
-    let sheet = made(draft);
-    for (let to = 2; to <= 20; to++) {
-      const chosen = levelOnce(sheet, klass, draft, rng), was = JSON.stringify(sheet), where = `${klass.name} ${to}`;
-      assert.deepEqual(levels.levelProblems(sheet, klass, chosen, lib), [], where);
-      const next = levels.planLevelUp(sheet, klass, chosen, lib).data;
-      assert.equal(JSON.stringify(sheet), was, `${where}: planning changes nothing`);
-      sheet = next;
-      const cast = sheet.spellcasting, extra = sheet.picks['subclass known'] || [];
-      const step = plain(sheet), whole = plain(made({ ...draft, level: to, picks: sheet.picks, cantrips: cast?.cantrips, spells: cast?.prepared, spellbook: cast?.spellbook?.filter((n) => !extra.includes(n)) }));
-      for (const key of new Set([...Object.keys(step), ...Object.keys(whole)])) assert.deepEqual(step[key], whole[key], `${where}: ${key}`);
-    }
-    assert.equal(sheet.advancement.log.length, 19, klass.name);
-  }
+  for (const klass of lib.classes) assert.equal(levelsLikeBuilding({ lib, build, choices, levels }, drafted(klass.name, 1), 20, seeded(klass.name.length * 31)).advancement.log.length, 19, klass.name);
 });
 
 test('a step says what is missing, and answers that no longer fit are dropped', () => {
@@ -221,4 +161,10 @@ test('imported packs: their classes, subclasses and species build, and their cho
   assert.equal(sheet.klass.subclass, 'Clockwright'); assert.equal(sheet.speed, 25); assert.equal(sheet.species.size, 'Small');
   assert.ok(sheet.features.some((f) => f.name === 'Gadget' && f.text === 'The bell' && f.source === 'Character choice')); assert.ok(featureNames(sheet).includes('Wind the Spring'));
   assert.ok(draft.skillPicks.every((n) => ['Arcana', 'History', 'Sleight of Hand'].includes(n)));
+});
+
+test('an item with a comma in its name stays one thing in the inventory', () => {
+  const bag = rules.parseEquipment('Chain Mail, 2 Feather Token, Whip, and 4 GP\nIoun Stone, Agility', lib.equipment);
+  assert.deepEqual(bag.items.map((e) => [e.name, e.qty]), [['Chain Mail', 1], ['Feather Token, Whip', 2], ['Ioun Stone, Agility', 1]]);
+  assert.equal(bag.gp, 4);
 });

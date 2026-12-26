@@ -5,10 +5,10 @@
 import { el } from '../util.js';
 import { choicePicker, askList, improvementPicker } from './choicepicker.js';
 import { field, radios, plural } from './creatorui.js';
-import { ABILITY_NAMES, mod, fmtMod, sourceLabel, lower, unique } from './dndrules.js';
+import { ABILITY_NAMES, mod, fmtMod, sourceLabel, lower, unique, isAvailable } from './dndrules.js';
 import { whoOnSheet, asksFor, nextPicks, picksFromNotes, prunePicks, pickedFor, levelSpells } from './dndchoices.js';
 import { changePicks, spellRows } from './dndbuild.js';
-import { advancementRequirements, levelling, levelAsks, levelProblems, planLevelUp } from './dndadvance.js';
+import { advancementRequirements, asItIs, levelling, levelAsks, levelProblems, planLevelUp } from './dndadvance.js';
 
 const CHANGED = 'The sheet changed while you were choosing. Start over to use what it says now.';
 const reopen = (panel) => panel.dispatchEvent(new CustomEvent('sheet-reopen', { bubbles: true }));
@@ -21,15 +21,15 @@ const withOwn = (rows, names, level, data) => [...rows, ...names.filter((n) => !
  * answers: cantrips, prepared, and at a level-up a Wizard's newSpells.
  */
 function casting(who, data, klass, library, names) {
-  const { counts, grants, cantrips, leveled } = levelSpells(who, library), old = data.spellcasting || {}, known = klass.name === 'Wizard' ? old.spellbook || old.prepared || [] : null;
+  const { counts, grants, cantrips, leveled, learnable } = levelSpells(who, library), old = data.spellcasting || {}, known = klass.name === 'Wizard' ? old.spellbook || old.prepared || [] : null;
   names.prepared = names.prepared.filter((n) => !grants.includes(n));
   if (!counts.supported) return { counts, grants, asks: [] };
   const book = known && unique([...known, ...(names.newSpells || []), ...(who.picks['subclass known'] || [])]);
   // A new spell that was unticked again can't stay prepared.
-  if (names.newSpells) { names.newSpells = names.newSpells.filter((n) => leveled.some((s) => s.name === n)); names.prepared = names.prepared.filter((n) => book.includes(n)); }
+  if (names.newSpells) { names.newSpells = names.newSpells.filter((n) => learnable.some((s) => s.name === n)); names.prepared = names.prepared.filter((n) => book.includes(n)); }
   const row = (store, title, spells, pick, hint = '') => ({ key: store, store, title, from: `${klass.name} ${who.level}`, pick, hint, group: 'spells', spells, options: spells.map((s) => ({ name: s.name })) });
   return { counts, grants, asks: [counts.cantrips ? row('cantrips', 'Class cantrips', withOwn(cantrips, names.cantrips, 0, data), counts.cantrips) : null,
-    names.newSpells ? row('newSpells', 'Two new spells for the spellbook', leveled.filter((s) => !known.includes(s.name)), 2) : null,
+    names.newSpells ? row('newSpells', 'Two new spells for the spellbook', learnable.filter((s) => !known.includes(s.name)), 2) : null,
     row('prepared', 'Prepared spells', withOwn(book ? leveled.filter((s) => book.includes(s.name)) : leveled, names.prepared, 1, data), counts.prepared, names.newSpells ? 'From the spellbook, the new spells included.' : book ? 'From the spellbook.' : '')].filter(Boolean) };
 }
 
@@ -61,7 +61,9 @@ export function levelUpPanel(data, save, loadData) {
       cantrips: [...(data.spellcasting?.cantrips || [])], prepared: [...(data.spellcasting?.prepared || [])], ...(wizard ? { newSpells: [] } : {}), featureChoices: {} };
     const planned = (klass.subclasses || []).find((s) => lower(s.name) === lower(data.klass.plannedSubclass));
     if (!choices.subclass && to >= 3 && planned) choices.subclass = planned.name;
-    const req = () => advancementRequirements(data, klass, choices.subclass), first = req(), sub = el('div', {}), features = el('div', {}), slots = el('p', { class: 'small muted' }), always = el('p', { class: 'notice small' });
+    // Older books' versions are offered to a character made with them.
+    const offered = (rows, chosen) => rows.filter((r) => isAvailable(r, data.creation || {}) || r.name === chosen);
+    const req = () => advancementRequirements(data, klass, choices, library), first = req(), sub = el('div', {}), features = el('div', {}), slots = el('p', { class: 'small muted' }), always = el('p', { class: 'notice small' });
     const todo = el('div', { role: 'status' }), preview = el('div', { class: 'level-up-review' });
     let plan = null;
     const apply = el('button', { type: 'button', class: 'primary', disabled: true, onclick: () => {
@@ -72,8 +74,9 @@ export function levelUpPanel(data, save, loadData) {
 
     // ---- what this level asks ----
     const spellAsks = () => {
-      if (!klass.spellcasting) return [];
       const { now, next } = levelling(data, klass, choices, library);
+      casts.hidden = !next.klass.spellcasting;
+      if (casts.hidden) return [];
       next.picks = nextPicks(now, next, library);
       const { counts, grants, asks } = casting(next, data, klass, library, choices);
       slots.textContent = counts.supported ? `Spell slots: ${Object.entries(counts.slots).map(([l, n]) => `${n} of level ${l}`).join(', ')}. Spent ones stay spent; gaining a level isn’t a rest.` : '';
@@ -83,7 +86,7 @@ export function levelUpPanel(data, save, loadData) {
     const asked = (wanted) => () => levelAsks(data, klass, choices, library).filter((a) => (a.why === 'new') === wanted).map((a) => ({ ...a, tag: { open: 'not on the sheet yet', swap: 'can be swapped now' }[a.why] || '' }));
     const get = (ask) => (ask.store ? choices[ask.store] : unique(choices.picks[ask.key] ?? ask.had));
     const set = (ask, names) => { if (ask.store) choices[ask.store] = names; else choices.picks[ask.key] = names; };
-    const lists = {};
+    const lists = {}, casts = el('div', {}, el('h3', {}, 'Spells'), slots, always);
     const refresh = () => { for (const list of Object.values(lists)) list.refresh(); earlier.hidden = !lists.earlier.node.children.length; drawFeatures(); check(); };
     lists.now = askList({ asks: asked(true), get, set, changed: refresh });
     lists.earlier = askList({ asks: asked(false), get, set, changed: refresh });
@@ -96,20 +99,20 @@ export function levelUpPanel(data, save, loadData) {
       choices.hpMethod === 'rolled' ? el('div', { class: 'row' }, roll, el('button', { type: 'button', class: 'small', onclick: () => { roll.value = choices.hpRoll = 1 + Math.floor(Math.random() * die); check(); } }, `🎲 Roll d${die}`)) : '');
 
     // ---- subclass, improvement and the features gained ----
-    const drawSubclass = () => sub.replaceChildren(...(to >= 3 && !data.klass.subclass ? [el('h3', {}, 'Subclass'), choicePicker({ items: klass.subclasses || [], selected: choices.subclass, label: 'subclasses',
+    const drawSubclass = () => sub.replaceChildren(...(first.subclass ? [el('h3', {}, 'Subclass'), choicePicker({ items: offered(klass.subclasses, planned?.name), selected: choices.subclass, label: 'subclasses',
       describe: (s) => unique((s.features || []).filter((f) => f.level <= 3 && f.name !== s.name).map((f) => f.name)).join(', '), details: (s) => prose((s.features || []).filter((f) => f.level <= to)),
       onPick: (s) => { choices.subclass = s.name; choices.featuresReviewed = false; drawSubclass(); refresh(); } })] : []));
-    const improvement = first.abilityOrFeat ? improvementPicker({ level: to, epic: first.epic, feats: library.feats, before: () => ({ ...data, caster: !!klass.spellcasting }), get: () => (choices.improvement ? choices : null), set: (pick) => { Object.assign(choices, pick, { featReviewed: false }); refresh(); } }) : null;
+    const improvement = first.abilityOrFeat ? improvementPicker({ level: to, epic: first.epic, feats: offered(library.feats), before: () => asItIs(data, klass), get: () => (choices.improvement ? choices : null), set: (pick) => { Object.assign(choices, pick, { featReviewed: false }); refresh(); } }) : null;
     let shown = '';
     function drawFeatures() {
-      const { features: rows, noted } = req(), key = JSON.stringify([rows.map((f) => f.name), choices.improvement, choices.feat]);
+      const { features: rows, noted, notedFeat } = req(), key = JSON.stringify([rows.map((f) => f.name), noted.map((f) => f.name), notedFeat && choices.feat]);
       if (key === shown) return;
       shown = key;
-      const feat = choices.improvement === 'feat' && library.feats.find((f) => f.name === choices.feat), review = (store, text) => el('label', { class: 'small' }, el('input', { type: 'checkbox', checked: !!choices[store], onchange: (ev) => { choices[store] = ev.target.checked; check(); } }), ` ${text}`);
+      const review = (store, text) => el('label', { class: 'small' }, el('input', { type: 'checkbox', checked: !!choices[store], onchange: (ev) => { choices[store] = ev.target.checked; check(); } }), ` ${text}`);
       features.replaceChildren(...[rows.length ? el('h3', {}, 'Features gained') : null, ...rows.map((f) => el('details', { class: 'feature-choice', open: noted.includes(f) }, el('summary', {}, f.name), el('div', { class: 'choice-prose small' }, f.text || 'No description in this pack.'),
         noted.includes(f) ? field('What you chose', el('input', { value: choices.featureChoices[f.name] || '', oninput: (ev) => { choices.featureChoices[f.name] = ev.target.value; } })) : null)),
       noted.length ? review('featuresReviewed', 'I read these and wrote down what I chose.') : null,
-      feat && feat._pack && feat._pack !== 'SRD 5.2' ? review('featReviewed', `I read ${feat.name} and noted its other choices.`) : null].filter(Boolean));
+      notedFeat ? review('featReviewed', `I read ${choices.feat} and noted its other choices.`) : null].filter(Boolean));
     }
 
     // ---- what is missing, or what will change ----
@@ -130,7 +133,7 @@ export function levelUpPanel(data, save, loadData) {
     drawHp(); drawSubclass(); refresh();
     return [el('p', { class: 'muted small' }, `${klass.name}, ${sourceLabel(klass)}. Nothing changes on the sheet until you press Apply.`), ...(library.warnings || []).map((w) => el('p', { class: 'notice warn small' }, w)),
       el('h3', {}, 'Hit points'), hp, el('p', { class: 'small muted' }, `Your Constitution modifier (${fmtMod(con)}) is added for you.`), el('label', { class: 'small' }, el('input', { type: 'checkbox', checked: true, onchange: (ev) => { choices.addToCurrent = ev.target.checked; check(); } }), ' Heal by the same amount'),
-      sub, improvement ? el('h3', {}, first.epic ? 'Epic Boon' : 'Ability increase or feat') : null, improvement?.node, lists.now.node, features, klass.spellcasting ? el('h3', {}, 'Spells') : null, klass.spellcasting ? slots : null, klass.spellcasting ? always : null, lists.spells.node, earlier,
+      sub, improvement ? el('h3', {}, first.epic ? 'Epic Boon' : 'Ability increase or feat') : null, improvement?.node, lists.now.node, features, casts, lists.spells.node, earlier,
       todo, preview, el('div', { class: 'row' }, apply, el('button', { type: 'button', class: 'ghost', onclick: again }, 'Start over'))];
   }, { 'data-advance': '' });
 }
@@ -140,7 +143,7 @@ export function choicesPanel(data, save, loadData) {
   return panelOf(data, loadData, `Choices · lineage, tools, weapon mastery${data.spellcasting ? ', prepared spells' : ''} and the like`, (library, klass, panel, again) => {
     const original = JSON.stringify(data), now = whoOnSheet(data, klass, library), noted = now.older ? picksFromNotes(now, data, library) : now.picks;
     let picks = noted;
-    const casts = !!klass.spellcasting && !!data.spellcasting, names = { cantrips: [...(data.spellcasting?.cantrips || [])], prepared: [...(data.spellcasting?.prepared || [])] }, had = JSON.stringify(names);
+    const casts = !!now.klass.spellcasting && !!data.spellcasting, names = { cantrips: [...(data.spellcasting?.cantrips || [])], prepared: [...(data.spellcasting?.prepared || [])] }, had = JSON.stringify(names);
     const list = () => [...asksFor({ ...now, picks }, library).filter((a) => !(now.older && a.skill)), ...(casts ? casting({ ...now, picks: prunePicks({ ...now, picks }, library) }, data, klass, library, names).asks : [])];
     const same = () => JSON.stringify(names) === had && JSON.stringify(prunePicks({ ...now, picks }, library)) === JSON.stringify(prunePicks(now, library)), get = (a) => (a.store ? names[a.store] : pickedFor(a, picks));
     const status = el('p', { class: 'small', role: 'status' }), apply = el('button', { type: 'button', class: 'primary', onclick: () => {
