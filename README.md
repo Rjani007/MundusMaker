@@ -51,18 +51,28 @@ password gets full GM access.
   haven't written yet; click one to create it. Every page lists what links to
   it, and renaming an entry offers to fix the links.
 - **Categories.** Characters, NPCs, locations, factions, items, events,
-  creatures, spells, handouts, sessions and notes, each with its own fields and
-  table. Add your own on the Categories page.
-- **Maps.** World, region, town, building and dungeon maps grow from a seed,
-  then you edit them by hand. Click a town on a world map to open its own
-  town map. Export PNG at up to 4× or Universal VTT.
+  creatures, spells, quests, handouts, sessions and notes, each with its own
+  fields and table. Add your own on the Categories page.
+- **Maps.** World, region, town, building, dungeon and outdoor maps grow from a
+  seed, then you edit them by hand. Buildings and dungeons come furnished, with
+  several floors and secret doors. Towns can be historical, 1920s or modern.
+  Click a town on a world map to open its own town map, and a landmark in the
+  town to open the building. You can also use a picture of your own. Export PNG
+  at up to 4× or Universal VTT.
 - **Characters.** Step-by-step builders and sheets for D&D 2024, Vampire: The
-  Masquerade 5th Edition and Call of Cthulhu 7th Edition. Level up, print a
-  sheet, or fill the publisher's own fillable PDF.
+  Masquerade 5th Edition and Call of Cthulhu 7th Edition. Make every choice
+  yourself or press **Build one for me**. D&D characters can start at any level
+  and use what you download from 5etools. Level up, print a sheet, or fill the
+  publisher's own fillable PDF.
 - **At the table.** 322 SRD monsters, dice you can click like `2d6+3`,
   encounter budgets, random tables, a DM Screen and an initiative tracker.
-- **Time.** Your own calendar with months, special days and ages, plus a
-  timeline, holidays and a campaign clock.
+  **Test this fight** plays an encounter a thousand times and shows how often
+  the party wins. **Improvise** comes up with names, people, places, rumors and
+  treasure on the spot.
+- **Quests and to-dos.** Quests have steps to tick, and Open threads lists
+  everything still open in your world.
+- **Time.** Your own calendar with months, weekdays, leap days, moons, special
+  days and ages, plus a timeline, holidays and a campaign clock.
 - **Handouts.** Letters, books, scrolls, notices and item cards as PDF or PNG.
 - **Sharing.** A player or GM PDF of the whole world, or a player wiki that
   opens offline. You can also put the player wiki online on the
@@ -109,8 +119,12 @@ or get a publisher's character sheet.
 [[Entry Name|shown text]]  link with other text
 **bold**  *italic*  `code`
 - list item                > quote
+1. numbered step           - [ ] to do you can tick
+| a | b |                  table row
 2d6+3                      dice you can click
 ```
+
+Paste or drop a picture into any text to add it.
 
 ## Run from source
 

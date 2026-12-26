@@ -2,7 +2,7 @@ name: mundusmaker
 services:
   mundusmaker:
     build: .
-    image: mundusmaker:1.10.0
+    image: mundusmaker:1.11.0
     init: true
     restart: unless-stopped
     ports:
