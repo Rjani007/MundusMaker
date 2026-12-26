@@ -13,7 +13,7 @@ import { mapReady } from './maps/pictures.js';
 import { hasKeys, resolveKeys, keyBlockIds, anchorFallbackLabel } from './maps/mapkeys.js';
 import { typeKeyOf, typeGroupsOf, printableBlocks, factKeys, visibleRelations, mapKeyRows, mapLevels, timelineGroups } from './projection.js';
 import { ABILITIES, abilityMod } from './statblock.js';
-import { statText } from './stattext.js';
+import { statText, shownSpeed } from './stattext.js';
 import { computeEncounter, encounterMath } from './encounter.js';
 import { SHEET_SYSTEMS } from './sheets/sheetcore.js';
 import { tableRows } from './randomtable.js';
@@ -297,7 +297,7 @@ export async function buildPdf(opts) {
     y += 4;
     para(s.name || fallbackName || 'Unnamed', 12.5, 'bold', [156, 63, 46], { font: 'times', ...style });
     if (s.meta) para(s.meta, 9, 'italic', [110, 90, 70], style);
-    para(`Armor Class ${s.ac ?? '—'}     Hit Points ${s.hp ?? '—'}     Speed ${s.speed ?? '—'}`, 9.5, 'normal', [58, 42, 24], style);
+    para(`Armor Class ${s.ac ?? '—'}     Hit Points ${s.hp ?? '—'}     Speed ${shownSpeed(s.speed) ?? '—'}`, 9.5, 'normal', [58, 42, 24], style);
     para(ABILITIES.map((a) => `${a.toUpperCase()} ${s[a] ?? 10} (${abilityMod(s[a])})`).join('    '), 9.5, 'bold', [122, 47, 34], style);
     for (const v of s.vitals || []) {
       if (v.k || v.v) para(`${v.k}: ${v.v}`, 9, 'normal', [80, 62, 40], style);

@@ -9,6 +9,10 @@
 export const SAVE_NAMES = { str: 'Strength', dex: 'Dexterity', con: 'Constitution', int: 'Intelligence', wis: 'Wisdom', cha: 'Charisma' };
 export const ATTACK_NAMES = { m: 'Melee', r: 'Ranged', 'm,r': 'Melee or Ranged' };
 
+/** Shapechangers from those imports could have a speed of "30 ft., alternate
+ *  undefined ft."; the figure was never saved, so that part is left out. */
+export const shownSpeed = (value) => (value == null ? value : String(value).split(', ').filter((part) => !/\bundefined ft\./.test(part)).join(', '));
+
 export function statText(value) {
   let s = String(value ?? '').replace(/(^|[.:] +)(m,r|m|r) (?=[+-]\d)/g, (_, gap, kind) => `${gap}${ATTACK_NAMES[kind]} Attack Roll: `);
   let saves = false;

@@ -10,7 +10,7 @@ import { computeEncounter, encounterMath } from './encounter.js';
 import { projectHandout, localAsset } from './handouts/handoutcore.js';
 import { tableRows } from './randomtable.js';
 import { compareNames } from './util.js';
-import { statText } from './stattext.js';
+import { statText, shownSpeed } from './stattext.js';
 import { isBuildingPlan, buildingHidden, buildingFloors, buildingFloorName } from './maps/buildingplans.js';
 import { isDungeonPlan, delveHidden } from './maps/dungeonplans.js';
 
@@ -319,7 +319,7 @@ function statFor(stat, fallbackName) {
   const pick = (list) => (list || []).filter((t) => t && (t.name || t.text)).map((t) => ({ name: String(t.name || ''), text: statText(t.text) }));
   return {
     name: String(s.name || fallbackName || 'Unnamed'), meta: String(s.meta || ''),
-    ac: String(s.ac ?? '—'), hp: String(s.hp ?? '—'), speed: String(s.speed ?? '—'),
+    ac: String(s.ac ?? '—'), hp: String(s.hp ?? '—'), speed: String(shownSpeed(s.speed) ?? '—'),
     abilities: ['str', 'dex', 'con', 'int', 'wis', 'cha'].map((a) => [a, Number(s[a] ?? 10)]),
     vitals: (s.vitals || []).filter((v) => v && (v.k || v.v)).map((v) => [String(v.k || ''), String(v.v || '')]),
     traits: pick(s.traits), actions: pick(s.actions),

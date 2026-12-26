@@ -60,7 +60,8 @@ test('2024 statblocks are read through the importer, with their words in place',
 });
 
 test('text that an earlier version imported without its labels still reads right', async () => {
-  const { statText } = await load('stattext.js'), { readAction } = await load('fight/reader.js');
+  const { statText, shownSpeed } = await load('stattext.js'), { readAction } = await load('fight/reader.js');
+  assert.deepEqual(['30 ft., alternate undefined ft.', '30 ft., fly 60 ft. (hover)', '', undefined].map(shownSpeed), ['30 ft.', '30 ft., fly 60 ft. (hover)', '', undefined]);
   assert.equal(statText('m +8, reach 5 ft. 13 (2d8 + 4) Slashing damage.'), 'Melee Attack Roll: +8, reach 5 ft. 13 (2d8 + 4) Slashing damage.');
   const shown = statText('dex DC 17, each creature in a 60-foot Cone.  56 (16d6) Fire damage.  Half damage.');
   assert.equal(shown, 'Dexterity Saving Throw: DC 17, each creature in a 60-foot Cone. Failure: 56 (16d6) Fire damage. Success: Half damage.');

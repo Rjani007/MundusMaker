@@ -3,7 +3,7 @@
 
 import { esc } from './util.js';
 import { linkDice } from './render.js';
-import { statText } from './stattext.js';
+import { statText, shownSpeed } from './stattext.js';
 
 /** Escape + make dice and "+N to hit" clickable. */
 function rollable(s) {
@@ -58,7 +58,7 @@ export function statblockHtml(stat, fallbackName) {
     <div class="sb-rule"></div>
     <div class="sb-line"><b>Armor Class</b> ${esc(s.ac)}</div>
     <div class="sb-line"><b>Hit Points</b> ${rollable(s.hp)}</div>
-    <div class="sb-line"><b>Speed</b> ${esc(s.speed)}</div>
+    <div class="sb-line"><b>Speed</b> ${esc(shownSpeed(s.speed))}</div>
     <div class="sb-rule"></div>
     <div class="sb-abilities">
       ${ABILITIES.map((a) => `<div class="sb-ab"><div class="sb-ab-k">${a.toUpperCase()}</div><div>${esc(s[a])} (${abilityMod(s[a])})</div></div>`).join('')}

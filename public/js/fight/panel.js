@@ -31,9 +31,11 @@ async function standIn(cr) {
  *  the GM about the ones that had to be guessed. */
 async function foesOf(rows) {
   const foes = [], notes = [];
-  if (rows.some((r) => r.lib)) await loadCreatures().catch(() => {});
+  if (rows.some((r) => !r.entity && !r.stat)) await loadCreatures().catch(() => {});
+  // a row typed by hand is the library creature of that name and challenge rating, if there is one
+  const typed = (r) => { const mon = r.entity ? null : creatureOf({ name: r.displayName }); return mon && crOf(mon) === String(r.cr).trim() ? mon : null; };
   for (const r of rows) {
-    const mon = r.lib ? creatureOf(r.lib) : null, stat = r.stat || r.entity?.blocks?.find((b) => b.kind === 'statblock')?.stat || (mon ? monsterToStat(mon) : null);
+    const mon = r.lib ? creatureOf(r.lib) : typed(r), stat = r.stat || r.entity?.blocks?.find((b) => b.kind === 'statblock')?.stat || (mon ? monsterToStat(mon) : null);
     let creature = stat ? readStatblock(stat, r.displayName) : null;
     if (creature) creature.name = r.displayName;
     if (!creature?.known || !creature.options.length) {
