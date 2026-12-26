@@ -183,6 +183,7 @@ function defaultTypes() {
     item: { label: 'Item', plural: 'Items', color: '#d4a72c', fields: ['Kind', 'Owner', 'Rarity'] },
     event: { label: 'Event', plural: 'Events', color: '#c95d8f', fields: ['Outcome'] },
     creature: { label: 'Creature', plural: 'Creatures', color: '#5aa7c9', fields: ['Habitat', 'Threat'] },
+    quest: { label: 'Quest', plural: 'Quests', color: '#8fb33f', fields: ['Status', 'Given by', 'Where', 'Reward'] },
     spell: { label: 'Spell', plural: 'Spells', color: '#9b59d0', fields: ['Level', 'School', 'Casting time', 'Range', 'Duration', 'Classes'] },
     handout: { label: 'Handout', plural: 'Handouts', color: '#bbaa78', fields: ['Kind', 'Found at'] },
     session: { label: 'Session', plural: 'Sessions', color: '#4ab8a8', fields: ['Played on', 'Players'] },
@@ -978,13 +979,14 @@ const LIBRARY_DIR = () => path.join(DATA_DIR, '.library');
 const PACK_KEEP = {
   monster: ['name', 'size', 'type', 'alignment', 'ac', 'hp', 'speed',
     'str', 'dex', 'con', 'int', 'wis', 'cha',
-    'save', 'skill', 'senses', 'passive', 'languages', 'cr',
+    'save', 'skill', 'senses', 'passive', 'languages', 'cr', 'initiative',
     'vulnerable', 'resist', 'immune', 'conditionImmune',
     'trait', 'action', 'bonus', 'reaction', 'legendary', 'spellcasting', 'source'],
   spell: ['name', 'level', 'school', 'time', 'range', 'components', 'duration',
     'entries', 'entriesHigherLevel', 'meta', 'classes', 'source'],
   item: ['name', 'type', 'rarity', 'value', 'weight', 'reqAttune', 'wondrous',
-    'entries', 'dmg1', 'dmg2', 'dmgType', 'property', 'ac', 'source', 'mastery', 'weaponCategory'],
+    'entries', 'dmg1', 'dmg2', 'dmgType', 'property', 'ac', 'source', 'mastery', 'weaponCategory',
+    'range', 'strength', 'stealth', 'bonusWeapon', 'bonusAc'],
   // proficiency/startingProficiencies/startingEquipment/casterProgression feed
   // the character creator (1.2) — packs downloaded before then lack them and
   // simply need re-downloading to become creator-usable

@@ -82,6 +82,84 @@ test('the data file names only things that exist, and stays rules-text free', ()
   })(data, '');
 });
 
+test('a quick build is legal for every clan and age, and repeats with the same dice', async () => {
+  const R = await rules(), { autoKindred } = await load('sheets/vtmauto.js'), { makeRng } = await load('util.js');
+  const make = (seed, start = {}, more = {}) => autoKindred({ ...JSON.parse(JSON.stringify(start)) }, data, { rng: makeRng(seed), year: 2026, ...more });
+  const plain = (d) => JSON.stringify({ ...d, merits: d.merits.map(({ id, ...m }) => m) });
+  for (const clan of ['', ...data.clans.map((c) => c.name)]) {
+    for (const age of ['', ...data.ages.map((a) => a.key)]) {
+      for (let k = 0; k < 6; k++) {
+        const seed = `${clan}/${age}/${k}`, d = make(seed, { clan, age });
+        assert.deepEqual(R.creationIssues(d, data), [], seed);
+        if (clan) assert.equal(d.clan, clan);
+        if (age && !R.thinBlooded(d, data)) assert.equal(d.age, age, seed);
+        const sheet = R.buildCharacter(d, data), [from, to] = { childe: [2012, 2025], neonate: [1940, 2015], ancilla: [1850, 1940] }[d.age];
+        assert.ok(Number(sheet.dateOfDeath) >= from && Number(sheet.dateOfDeath) <= to, `${seed}: ${d.age} died ${sheet.dateOfDeath}`);
+        assert.equal(Number(sheet.trueAge), 2026 - Number(sheet.dateOfBirth));
+        assert.equal(sheet.touchstones.length, 2);
+      }
+    }
+  }
+  assert.equal(plain(make('same')), plain(make('same'))); assert.notEqual(plain(make('same')), plain(make('other')));
+});
+
+test('a quick build keeps what the player chose, and starts from their former life', async () => {
+  const R = await rules(), { autoKindred, FORMER_LIVES } = await load('sheets/vtmauto.js'), { makeRng } = await load('util.js');
+  const mine = {
+    clan: 'Tremere', name: 'Odile Marchetti', attributes: { charisma: 4, strength: 1 }, skillDist: 'specialist', skills: { Occult: 4, Performance: 1 },
+    specialties: [{ skill: 'Occult', name: 'Sigils', free: true }], merits: [{ name: 'Mask', dots: 2, flaw: false, note: 'a tour guide' }], convictions: [{ text: 'Never burn a book', touchstone: '', desc: '' }], discPrimary: 'Blood Sorcery',
+  };
+  for (let k = 0; k < 25; k++) {
+    const d = autoKindred(JSON.parse(JSON.stringify(mine)), data, { rng: makeRng(`mine${k}`), year: 2026 });
+    assert.deepEqual(R.creationIssues(d, data), []);
+    assert.deepEqual([d.name, d.attributes.charisma, d.attributes.strength, d.skillDist, d.skills.Occult, d.skills.Performance, d.discPrimary], ['Odile Marchetti', 4, 1, 'specialist', 4, 1, 'Blood Sorcery']);
+    assert.ok(d.specialties.some((sp) => sp.free && sp.name === 'Sigils') && d.specialties.some((sp) => sp.skill === 'Performance' && !sp.free));
+    assert.ok(d.merits.some((m) => m.name === 'Mask' && m.note === 'a tour guide'));
+    assert.equal(d.convictions[0].text, 'Never burn a book'); assert.ok(d.convictions[0].touchstone);
+  }
+  // a finished character has nothing left to choose
+  const done = brujah(), rules0 = JSON.stringify(R.buildCharacter(done, data).skills);
+  autoKindred(done, data, { rng: makeRng('done'), year: 2026 });
+  assert.equal(JSON.stringify(R.buildCharacter(done, data).skills), rules0); assert.equal(done.predator, 'Alleycat'); assert.deepEqual(done.powers.Potence, ['Lethal Body']);
+
+  assert.ok(FORMER_LIVES.includes('Homicide detective'));
+  const cop = autoKindred({}, data, { rng: makeRng('cop'), life: 'Homicide detective', year: 2026 });
+  assert.equal(cop.concept, 'Former homicide detective'); assert.equal(cop.attributes.resolve, 4); assert.equal(cop.skills.Investigation, Math.max(...Object.values(cop.skills)));
+  // somebody who died before a job existed does it now, they did not do it then
+  assert.equal(autoKindred({ clan: 'Ventrue', age: 'ancilla' }, data, { rng: makeRng('old'), life: 'Rideshare driver', year: 2026 }).concept, 'Rideshare driver');
+});
+
+test('the suggestions for a quick build name real advantages, skills and scenes', async () => {
+  const R = await rules(), I = await load('sheets/vtmideas.js'), { JOBS, v5Traits } = await load('ideatables.js');
+  for (const [name, weight, most] of [...I.MERITS, ...I.FLAWS]) {
+    const item = R.catalogItem(data, name);
+    assert.ok(item && weight > 0 && (most == null || most >= item.dots[0]), name);
+    assert.equal(!!item.flaw, I.FLAWS.some(([n]) => n === name), name);
+  }
+  for (const name of Object.keys(I.NOTES)) assert.ok(R.catalogItem(data, name), name);
+  assert.deepEqual(Object.keys(I.SPECIALTIES).sort(), [...R.ALL_SKILLS].sort());
+  const hunted = data.predatorTypes.flatMap((p) => p.specialties);
+  for (const [skill, names] of Object.entries(I.SPECIALTIES)) for (const n of names) assert.ok(!hunted.some((sp) => sp.skill === skill && sp.name === n), `${skill}: ${n} is a predator type's`);
+  for (const sp of hunted) if (sp.hint) assert.ok(I.OPEN_SPECIALTIES[sp.hint]?.length, sp.hint);
+  for (const clan of Object.keys(I.SECTS)) assert.ok(data.clans.some((c) => c.name === clan), clan);
+  for (const sect of Object.values(I.SECTS)) assert.ok(data.sects.includes(sect), sect);
+  for (const row of JOBS.modern) { const t = v5Traits(row); assert.ok(t.attributes.every((a) => R.ALL_ATTRS.includes(a)) && t.skills.every((s) => R.ALL_SKILLS.includes(s)), t.title); }
+  for (const title of Object.keys(I.SINCE)) assert.ok(JOBS.modern.some(([t]) => t === title), title);
+  for (const text of [I.CONVICTIONS, I.AMBITIONS, I.DESIRES, I.LOOKS, Object.values(I.NOTES), Object.values(I.SPECIALTIES)].flat(3)) assert.ok(pdfSafe(text), text);
+
+  // every line fits its box on the drawn sheet (two specialties in one skill may not)
+  const { familiarHtml } = await load('sheets/familiar.js'), { autoKindred, FORMER_LIVES } = await load('sheets/vtmauto.js'), { makeRng } = await load('util.js');
+  const base = R.buildCharacter(autoKindred({}, data, { rng: makeRng('fits'), year: 2026 }), data);
+  const cut = (more) => (familiarHtml('vtm5', { ...base, specialties: [], advantages: [], ...more }).match(/>[^<>]*…/g) || []).map((x) => x.slice(1));
+  assert.equal(cut({ ambition: 'To be remembered by everyone who ever forgot my name' }).length, 1); // the measure works
+  for (const ambition of I.AMBITIONS) assert.deepEqual(cut({ ambition }), []);
+  for (const desire of I.DESIRES) assert.deepEqual(cut({ desire }), []);
+  for (const appearance of I.LOOKS) assert.deepEqual(cut({ appearance }), []);
+  for (const life of FORMER_LIVES) assert.deepEqual(cut({ concept: `Former ${life}` }), []);
+  for (const [skill, names] of Object.entries(I.SPECIALTIES)) for (const name of names) assert.deepEqual(cut({ specialties: [{ skill, name }] }), []);
+  for (const [name, notes] of Object.entries(I.NOTES)) for (const note of notes) assert.deepEqual(cut({ advantages: [{ name: `${name} (${note})`, dots: 1, flaw: !!R.catalogItem(data, name).flaw }] }), []);
+});
+
 test('attributes are placed 4, 1, 3s, and the twos fill themselves in', async () => {
   const R = await rules();
   const map = Object.fromEntries(R.ALL_ATTRS.map((a) => [a, 0]));

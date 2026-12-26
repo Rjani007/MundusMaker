@@ -4,7 +4,7 @@
 import { esc } from './util.js';
 import { state, findByName, visibleEntities, saveEntity } from './state.js';
 import { formatDate } from './calendar.js';
-import { renderMarkdown, mdToPlain, WIKILINK, mentionMatcher } from './markdown.js';
+import { renderMarkdown, renderInline, renderHeading, mdToPlain, WIKILINK, mentionMatcher, markedTexts, factTexts, tickLine } from './markdown.js';
 import { snippetOf } from './projection.js';
 
 export { mdToPlain };
@@ -33,16 +33,33 @@ const APP_HOOKS = {
   dice: linkDice,
 };
 
-export function mdToHtml(text) {
-  return renderMarkdown(text, APP_HOOKS);
+// A to-do's box, for a page that saves a tick: `data-check` is its line in the text (tickBox).
+const TICK_HOOKS = { ...APP_HOOKS, check: (line, done) => `<input type="checkbox" class="md-check" data-check="${line}" aria-label="Done"${done ? ' checked' : ''}>` };
+
+/** `tick` makes to-dos tickable; the page then handles the click with tickBox(). */
+export function mdToHtml(text, { tick = false } = {}) {
+  return renderMarkdown(text, tick ? TICK_HOOKS : APP_HOOKS);
 }
 
-/** Entity ids referenced via [[wiki-links]] in an entity's blocks. */
+export const mdHeading = (text) => renderHeading(text, APP_HOOKS);
+
+/** A click on a to-do's box: the block's new text, or null when it was something else. */
+export function tickBox(text, target) {
+  const box = target?.closest?.('input[data-check]');
+  if (!box) return null;
+  box.closest('li')?.classList.toggle('done', box.checked);
+  return tickLine(text, Number(box.dataset.check), box.checked);
+}
+
+/** One line with links, emphasis and dice, for places that are not paragraphs (a table's row). */
+export const mdInline = (text) => renderInline(text, APP_HOOKS);
+
+/** Entity ids referenced via [[wiki-links]] in an entity's quick facts and blocks. */
 export function extractLinkIds(entity, { includeSecret = true } = {}) {
   const ids = new Set();
-  for (const b of entity.blocks || []) {
-    if (!includeSecret && b.secret) continue;
-    for (const m of String(b.text || '').matchAll(WIKILINK)) {
+  const texts = [...factTexts(entity), ...(entity.blocks || []).filter((b) => includeSecret || !b.secret).flatMap(markedTexts)];
+  for (const text of texts) {
+    for (const m of text.matchAll(WIKILINK)) {
       const ent = findByName(m[1]);
       if (ent) ids.add(ent.id);
     }
@@ -70,8 +87,8 @@ export function backlinksFor(id) {
 }
 
 /**
- * Plan a [[wiki-link]] rewrite for an entity rename: find every text block
- * that links the old name and count the mentions. Returns null when nothing
+ * Plan a [[wiki-link]] rewrite for an entity rename: find every text block and
+ * quick fact that links the old name and count the mentions. Returns null when nothing
  * links it; otherwise { entries, total, apply }. The caller confirms with the
  * user, then awaits apply(). Wiki-links resolve by NAME, so every rename path
  * must offer this — the entity page and the map editor's linked-site rename
@@ -82,22 +99,25 @@ export function planWikiRenames(oldName, newName, entities = state.entities.valu
   if (!from || !to || from === to) return null;
   const escRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const testRx = new RegExp(`\\[\\[\\s*${escRx(from)}\\s*(\\||\\]\\])`, 'i');
-  const affected = [...entities].filter((other) =>
-    (other.blocks || []).some((b) => testRx.test(b.text || '')));
+  const textsOf = (other) => [...factTexts(other), ...(other.blocks || []).flatMap(markedTexts)];
+  const affected = [...entities].filter((other) => textsOf(other).some((t) => testRx.test(t)));
   if (!affected.length) return null;
-  const total = affected.reduce((n, other) =>
-    n + (other.blocks || []).reduce((m, b) =>
-      m + ((b.text || '').match(new RegExp(`\\[\\[\\s*${escRx(from)}\\s*(?=\\||\\]\\])`, 'gi')) || []).length, 0), 0);
+  const total = affected.reduce((n, other) => n + textsOf(other).reduce((m, t) =>
+    m + (t.match(new RegExp(`\\[\\[\\s*${escRx(from)}\\s*(?=\\||\\]\\])`, 'gi')) || []).length, 0), 0);
   return {
     entries: affected.length,
     total,
-    async apply() {
+    async apply(save = saveEntity) {
       const replaceRx = new RegExp(`\\[\\[\\s*${escRx(from)}\\s*(\\||\\]\\])`, 'gi');
+      // a function, so that a "$" in the new name stays a "$"
+      const swap = (text) => text.replace(replaceRx, (_, end) => `[[${to}${end}`);
       for (const other of affected) {
+        for (const [k, v] of Object.entries(other.fields || {})) if (typeof v === 'string') other.fields[k] = swap(v);
         for (const b of other.blocks || []) {
-          if (b.text) b.text = b.text.replace(replaceRx, `[[${to}$1`);
+          if (b.text) b.text = swap(b.text);
+          if (b.kind === 'table') for (const row of b.table?.rows || []) if (typeof row?.text === 'string') row.text = swap(row.text);
         }
-        await saveEntity(other);
+        await save(other);
       }
     },
   };

@@ -2,7 +2,7 @@
 // filtering), full renders for the editor, thumbnails, PNG and PDF export.
 
 import { uid, el } from '../util.js';
-import { hiddenOverlayLinkIds, overlayVisible, mapKey } from '../projection.js';
+import { hiddenOverlayLinkIds, overlayVisible, hiddenSpots, mapKey } from '../projection.js';
 import { LANDFORMS } from './geography.js';
 import { finishCartography, drawMapLegend } from './cartography.js';
 import { WORLD_W, WORLD_H, WORLD_STYLES, defaultWorldParams, buildWorldModel, renderWorldBase, applyWorldStroke, applyWorldStrokes, traceClassicRivers } from './world.js';
@@ -13,18 +13,28 @@ import {
   defaultDungeonParams, dungeonSize, dungeonGrid, dungeonLevels, gridToString, renderDungeonBase,
 } from './dungeon.js';
 import { REGION_W, REGION_H, defaultRegionParams, buildRegionModel, renderRegionBase, traceRivers, resolveRegionTerrainKey } from './region.js';
-import { refreshCarve } from './crossscale.js';
-import { worldKeys, regionKeys, townKeys, dungeonKeys, hasKeys, resolveKeys, drawKeyBadges } from './mapkeys.js';
+import { LANDS, LAYS, LANDMARKS, isCountry, paintCountry } from './countryside.js';
+import { refreshCarve, keepTownPlaces } from './crossscale.js';
+import { townEraOf, setEra } from '../period.js';
+import { pictureSize, pictureModel, renderPictureBase, GRIDS, GRID_INKS } from './picturemap.js';
+import { worldKeys, regionKeys, townKeys, dungeonKeys, buildingKeys, outdoorKeys, pictureKeys, hasKeys, resolveKeys, drawKeyBadges } from './mapkeys.js';
 import { MODERN_LAYOUTS, MODERN_THEMES } from './moderntown.js';
+import { YEARS, TWENTIES_TOWN, inTwenties } from './twenties.js';
 import {
-  INTERIOR_CELL, INTERIOR_BUILDINGS, defaultInteriorParams, interiorSize,
+  INTERIOR_CELL, defaultInteriorParams, interiorSize, interiorLevels,
   buildInteriorModel, interiorGridToString, renderInteriorBase,
 } from './interior.js';
+import { isDungeonPlan, delveToString, arrangements, fitDelve, DELVE_STYLES, DELVE_STATES, DELVE_WATER } from './dungeonplans.js';
+import { DELVE_LOOKS } from './dungeonart.js';
+import { OUTDOOR_CODES, OUTDOOR_GROUNDS, OUTDOOR_TIMES, defaultOutdoorParams, outdoorParams, outdoorPlaces, fitOutdoor, outdoorToString, outdoorModel, paintSquare } from './outdoorplans.js';
+import { renderOutdoorBase } from './outdoorart.js';
+import { isBuildingPlan, planToString, buildingTypeGroups, floorChoices, fitBuilding, buildingHasEra } from './buildingplans.js';
+import { placedPiece, drawPlacedPiece } from './pieces.js';
+import { SURFACE_CELL } from './surfaces.js';
 
 // battle-scale stamp kinds — building maps list these first, other kinds hide them
 export const FURNITURE_STAMPS = ['table', 'chair', 'bed', 'hearth', 'altar', 'counter', 'barrel', 'chest'];
 
-const MODERN_PLACE_KINDS = { cityhall: 'City hall', police: 'Police', library: 'Library', hospital: 'Hospital', school: 'School', church: 'Church', diner: 'Diner', gas: 'Gas station', motel: 'Motel', station: 'Station', marina: 'Marina', warehouse: 'Warehouse' };
 
 // Modern towns (1.9): GM-editable place and street names, like ward names.
 // Overrides live in map.placeNames / map.streetNames, keyed by the generated
@@ -34,12 +44,7 @@ function modernNamesPanel({ map, model, save, refreshBase, title }) {
     type: 'text', value, placeholder, title: 'Leave it blank to use the generated name.',
     oninput: (ev) => { const v = ev.target.value.trim(); map[store] ??= {}; if (v) map[store][ev.target.dataset.i] = v; else delete map[store][ev.target.dataset.i]; save(); refreshBase(); },
   }));
-  const places = (model?.buildings || []).filter((b) => b.landmark);
-  const wrap = el('div', {}, title);
-  if (places.length) {
-    wrap.append(el('h3', {}, 'Places'));
-    places.forEach((b, i) => { const r = row(MODERN_PLACE_KINDS[b.landmarkKind] || 'Place', b.landmark, map.placeNames?.[i] || '', 'placeNames'); r.querySelector('input').dataset.i = i; wrap.append(r); });
-  }
+  const wrap = el('div', {}, title); // the named buildings are in the editor's Landmarks list
   const streets = model?.streets || [];
   if (streets.length) {
     const list = el('details', {}, el('summary', {}, `Street names (${streets.length})`));
@@ -71,11 +76,23 @@ function mapTitlePanel({ map, readOnly, save, refreshBase }) {
  *              replaced, used by the link/edit warning), show(p) (row
  *              visibility), noRebuild (a setting that draws nothing: save
  *              it without rebuilding the map, and choosing `absent` removes
- *              the key), title }]
+ *              the key), adjust(params, before) (settings that follow a
+ *              choice, such as a building type's usual size), title }]
+ *              options may be a function of params, and may return groups:
+ *              [{ label, options }]
  *   tools:  [{ name, label, title }] — kind-specific paint tools
  *   siteKinds: generated or addable site panels shown by the editor
+ *   keepPlaces(map, was, now): after a new layout, move what the GM gave the
+ *           old model's places to the new one's; returns { names, links } lost
  *   paint:  'brush' (map.strokes + applyStroke) | 'grid' (map.grid +
- *           paintCell/cellSize) | undefined
+ *           paintCell/cellSize) | undefined; rebuildAfterPaint(map) rebuilds
+ *           the model when a grid gesture ends
+ *   pictures: true for maps made of the GM's own picture files (pictures.js
+ *           loads them; views/picturepanel.js chooses them); seedless: nothing
+ *           is generated, so the editor offers no seed
+ *   levelCount(map): how many floors (projection.js mapLevels names them)
+ *   pieceCell: native pixels to a square, for kinds that take furniture and
+ *           props (pieces.js) as placed objects
  *   clearEdits: { has(map), label, confirm, run(map) } — the reset button
  * The editor renders all of this generically; adding a kind means writing a
  * generator module and one registry entry, not another if/else chain.
@@ -88,6 +105,7 @@ export const MAP_KINDS = {
     defaults: defaultWorldParams,
     buildModel: buildWorldModel,
     keys: worldKeys, // map keys (1.9): notes on settlements
+    keyPlaces: 'a settlement',
     renderBase: renderWorldBase,
     labelStyle: 'light',
     extraPanel: mapTitlePanel,
@@ -159,38 +177,69 @@ export const MAP_KINDS = {
     worker: true,
     label: 'Region map',
     size: () => [REGION_W, REGION_H],
-    defaults: defaultRegionParams,
+    // new maps get the rich countryside; `land` is read straight from the map,
+    // so older regions, which lack it, keep the drawing they always had
+    defaults: () => ({ ...defaultRegionParams(), land: 'rich', lay: 'auto', woods: 0.5, hexNumbers: true }),
     buildModel: buildRegionModel,
     keys: regionKeys, // notes on settlements, landmarks and hexes
+    keyPlaces: 'a settlement, a landmark, the name of a wood or river or, with the hex grid on, a hex',
     journeys: true, // the journey planner routes over roads and ferries (journey.js)
     renderBase: renderRegionBase,
     labelStyle: 'dark',
-    siteKinds: ['settlement', 'landmark'],
+    siteKinds: ['settlement', 'landmark', 'feature'],
+    // what a GM may add by hand; null where every landmark looks the same
+    landmarkKinds: (map) => (isCountry(map) ? Object.fromEntries(Object.entries(LANDMARKS)
+      .filter(([, k]) => k[map.params.era === 'modern' ? 'new' : 'old']).map(([key, k]) => [key, k.label])) : null),
+    legendFor: (map) => (isCountry(map) ? ['Solid line · Road', 'Dashed line · Track', 'Dotted line · Ferry', ...(map.params.era === 'modern' ? ['Crossed line · Railway'] : [])] : null),
     params: [
-      { key: 'terrain', label: 'Terrain', type: 'select', absent: 'auto',
+      { key: 'land', label: 'Countryside', type: 'select', absent: 'plain', options: LANDS, show: (p) => p.generation === '1.8',
+        regeneratesSites: ['region:', 'landmark:', 'feature:'],
+        title: 'The newer countryside has forests, hills, marshes, named places and landmarks that suit their ground.' },
+      { key: 'lay', label: 'Lay of the land', type: 'select', absent: 'auto', options: LAYS, show: (p) => p.land === 'rich' && p.lay !== 'world',
+        regeneratesSites: ['region:', 'landmark:', 'feature:'],
+        title: 'What kind of country this is. “Surprise me” chooses one from the seed.' },
+      { key: 'terrain', label: 'Terrain', type: 'select', absent: 'auto', show: (p) => p.land !== 'rich',
         options: { auto: 'Surprise me', green: 'Green lowlands', harsh: 'Harsh moors', cold: 'Cold north', arid: 'Arid badlands' },
         title: 'The province palette. “Surprise me” chooses one from the seed.' },
+      // in the rich countryside the climate decides what grows and flows, too
+      { key: 'terrain', label: 'Climate', type: 'select', absent: 'auto', show: (p) => p.land === 'rich',
+        options: { auto: 'Surprise me', green: 'Green lowlands', harsh: 'Harsh moors', cold: 'Cold north', arid: 'Arid badlands' },
+        regeneratesSites: ['landmark:', 'feature:'],
+        title: 'What grows here and how many rivers run. “Surprise me” chooses one from the seed.' },
+      { key: 'era', label: 'Period', type: 'select', absent: 'historical', show: (p) => p.land === 'rich',
+        options: { historical: 'Fantasy or historical', modern: '1920s to today' },
+        regeneratesSites: ['region:', 'landmark:', 'feature:'],
+        title: 'The later period has real-world names, a railway, and farms, mills and sanatoriums among the landmarks.' },
       { key: 'relief', label: 'Relief', type: 'slider', min: 0.2, max: 0.9, step: 0.05, absent: 0.5,
-        regeneratesSites: ['region:', 'landmark:'] },
+        regeneratesSites: ['region:', 'landmark:', 'feature:'] },
       // max matches the world sea-level slider so a carved high-sea region
       // can hold the water level its parent actually has
       { key: 'water', label: 'Water', type: 'slider', min: 0.2, max: 0.64, step: 0.01, absent: 0.35,
-        regeneratesSites: ['region:', 'landmark:'] },
+        regeneratesSites: ['region:', 'landmark:', 'feature:'] },
+      { key: 'woods', label: 'Forests', type: 'slider', min: 0, max: 1, step: 0.05, absent: 0.5, show: (p) => p.land === 'rich',
+        regeneratesSites: ['landmark:', 'feature:'], title: 'How much of the land is wooded. The Forest and Clear trees brushes change it by hand.' },
       { key: 'settlements', label: 'Settlements', type: 'slider', min: 1, max: 9, step: 1, absent: 4,
         regeneratesSites: ['region:', 'landmark:'] },
-      { key: 'landmarks', label: 'Landmarks', type: 'slider', min: 0, max: 6, step: 1, absent: 3,
+      { key: 'landmarks', label: 'Landmarks', type: 'slider', min: 0, max: 6, step: 1, absent: 3, show: (p) => p.land !== 'rich',
+        regeneratesSites: ['landmark:'] },
+      { key: 'landmarks', label: 'Landmarks', type: 'slider', min: 0, max: 14, step: 1, absent: 3, show: (p) => p.land === 'rich',
         regeneratesSites: ['landmark:'] },
       { key: 'roads', label: 'Roads', type: 'checkbox', absent: true },
       { key: 'hexes', label: 'Hex grid', type: 'checkbox', absent: false,
         title: 'A travel-scale hex overlay for counting distance' },
+      { key: 'hexNumbers', label: 'Hex numbers', type: 'checkbox', absent: false, show: (p) => p.land === 'rich' && !!p.hexes,
+        title: 'Number every hex, as in the GM’s key.' },
       { key: 'labels', label: 'Auto labels', type: 'checkbox', absent: true },
     ],
     tools: [
       { name: 'raise', label: '⛰ Raise', title: 'Brush: raise terrain' },
       { name: 'lower', label: '🌊 Lower', title: 'Brush: lower terrain' },
+      // `w` is woods in or out; builds without it leave the ground alone
+      { name: 'forest', label: '🌲 Forest', title: 'Brush: plant trees', sign: 0, stroke: { w: 0.5 }, show: (p) => p.land === 'rich' },
+      { name: 'clear', label: '🪓 Clear trees', title: 'Brush: clear trees', sign: 0, stroke: { w: -0.5 }, show: (p) => p.land === 'rich' },
     ],
     paint: 'brush',
-    applyStroke: applyWorldStroke,
+    applyStroke: (model, stroke) => (model.land === 'rich' ? paintCountry : applyWorldStroke)(model, stroke),
     clearEdits: {
       has: (map) => !!map.strokes?.length,
       label: 'Clear terrain edits',
@@ -251,13 +300,20 @@ export const MAP_KINDS = {
     defaults: defaultTownParams,
     buildModel: buildTownModel,
     keys: townKeys, // notes on landmark buildings
+    keyPlaces: 'a landmark',
+    siteKinds: ['landmark'],
+    keepPlaces: keepTownPlaces,
     populate: true, // people and places per district (1.8 and modern towns; populate.js)
     // new-map choices beyond the plain kind (1.9): a modern town is a town map
     // whose params carry era: 'modern'
-    variants: [{ key: 'modern', label: 'Modern town map', params: { era: 'modern' } },
+    variants: [{ key: 'twenties', label: '1920s town map', params: TWENTIES_TOWN },
+      { key: 'modern', label: 'Modern town map', params: { era: 'modern' } },
       // the tensor-field city (1.9.1) as its own entry in the new-map menu
       { key: 'metro', label: 'Modern city map (tensor-field streets)', params: { era: 'modern', modernLayout: 'tensor', size: 4 } }],
-    legendFor: (map) => (map.params?.era === 'modern' ? ['Gold roads · Arterials', 'Dashed gray line · Railway', 'Orange buildings · Landmarks'] : null),
+    legendFor: (map) => (map.params?.era !== 'modern' ? null : [
+      ...(map.params.modernTheme === 'atlas' ? ['Pink brick · Yellow wood · Blue stone', 'Strong colors · Landmarks', 'Black ticked line · Railway']
+        : ['Gold roads · Arterials', 'Dashed gray line · Railway', 'Orange buildings · Landmarks']),
+      ...(inTwenties(map.params) ? ['Thin ticked line · Streetcar'] : [])]),
     renderBase: renderTownBase,
     labelStyle: 'dark',
     params: [
@@ -318,34 +374,123 @@ export const MAP_KINDS = {
     defaults: defaultInteriorParams,
     buildModel: buildInteriorModel,
     renderBase: renderInteriorBase,
-    labelStyle: 'light',
+    keys: buildingKeys, // notes on rooms
+    keyPlaces: 'a room',
+    numberedRooms: isBuildingPlan,
+    labelStyle: (map) => (isBuildingPlan(map) ? 'dark' : 'light'),
+    pieceCell: INTERIOR_CELL,
+    // 1920s and later, for games set there; the type is picked in the editor
+    variants: [{ key: 'modern', label: 'Modern building map', params: { building: 'house', era: 'modern' } }],
     params: [
-      { key: 'building', label: 'Building', type: 'select', absent: 'tavern', confirmGrid: true,
-        options: { tavern: 'Tavern', inn: 'Inn', keep: 'Keep', temple: 'Temple', shop: 'Shop', house: 'House' } },
-      { key: 'cols', label: 'Columns', type: 'number', min: 16, max: 40, absent: 24, confirmGrid: true },
-      { key: 'rows', label: 'Rows', type: 'number', min: 12, max: 30, absent: 16, confirmGrid: true },
+      // absent = 'corridor': building maps made before real floor plans keep
+      // the layout they have, painted walls and all
+      { key: 'plan', label: 'Floor plan', type: 'select', absent: 'corridor', confirmGrid: true, show: (p) => p.generation === '1.8',
+        options: { building: 'Real rooms and floors', corridor: 'One corridor (older)' }, adjust: fitBuilding,
+        title: 'Real rooms and floors lays each building type out properly, with upper floors, cellars, stairs, windows and furniture.' },
+      { key: 'building', label: 'Building', type: 'select', absent: 'tavern', confirmGrid: true, adjust: fitBuilding,
+        options: (p) => (isBuildingPlan({ params: p }) ? buildingTypeGroups()
+          : { tavern: 'Tavern', inn: 'Inn', keep: 'Keep', temple: 'Temple', shop: 'Shop', house: 'House', manor: 'Manor', workshop: 'Workshop' }) },
+      { key: 'era', label: 'Period', type: 'select', absent: 'historical', confirmGrid: true,
+        options: { historical: 'Fantasy or historical', modern: '1920s to today' }, show: (p) => isBuildingPlan({ params: p }) && buildingHasEra(p),
+        title: 'Modern buildings have bathrooms, stoves and sinks instead of privies and hearth kitchens.' },
+      { key: 'floors', label: 'Floors', type: 'select', numeric: true, absent: 1, options: floorChoices, show: (p) => isBuildingPlan({ params: p }),
+        title: 'Each floor gets its own map, joined by stairs. Adding one never changes the others.' },
+      { key: 'cols', label: 'Columns', type: 'number', min: 16, max: 48, absent: 24, confirmGrid: true },
+      { key: 'rows', label: 'Rows', type: 'number', min: 12, max: 36, absent: 16, confirmGrid: true },
       // furniture is draw-time only — toggling never touches a painted grid
       { key: 'furnished', label: 'Furnished', type: 'checkbox', absent: true },
+      { key: 'grounds', label: 'Grounds', type: 'checkbox', absent: true, show: (p) => isBuildingPlan({ params: p }),
+        title: 'Trees, carts and other things outside the walls' },
     ],
     tools: [
       { name: 'floor', label: '⬜ Floor' },
       { name: 'wall', label: '⬛ Wall' },
-      { name: 'door', label: '🚪 Door' },
-      { name: 'window', label: '🪟 Window' },
+      { name: 'door', one: true, label: '🚪 Door' },
+      { name: 'window', one: true, label: '🪟 Window' },
+      { name: 'outside', label: '🌿 Outside', title: 'Open ground outside the walls', show: (p) => isBuildingPlan({ params: p }) },
+      { name: 'stairup', one: true, label: '⇧ Stairs', title: 'Stairs up to the floor above', show: (p) => isBuildingPlan({ params: p }) },
+      { name: 'stairdown', one: true, label: '⇩ Stairs', title: 'Stairs down to the floor below', show: (p) => isBuildingPlan({ params: p }) },
+      { name: 'secretdoor', one: true, label: '🔒 Secret door', title: 'You see a secret door; players see plain wall, and rooms only it leads to stay hidden from them', show: (p) => isBuildingPlan({ params: p }) },
     ],
     paint: 'grid',
     cellSize: INTERIOR_CELL,
     paintCell(map, model, cx, cy, tool) {
       if (cx < 0 || cy < 0 || cx >= model.cols || cy >= model.rows) return false;
-      // interior codes: 0 solid, 1 floor, 2 door, 3 window
-      const val = tool === 'floor' ? 1 : tool === 'wall' ? 0 : tool === 'door' ? 2 : 3;
+      // interior codes: 0 solid, 1 floor, 2 door, 3 window; real plans add
+      // 4 stairs down, 5 stairs up, 6 outside, 7 secret door
+      const val = { floor: 1, wall: 0, door: 2, window: 3, stairdown: 4, stairup: 5, outside: 6, secretdoor: 7 }[tool] ?? 0;
       const i = cy * model.cols + cx;
       if (model.grid[i] === val) return false;
       model.grid[i] = val;
-      map.grid = interiorGridToString(model.grid, model.cols, model.rows);
+      const str = model.plan === 'building' ? planToString(model.grid, model.cols, model.rows) : interiorGridToString(model.grid, model.cols, model.rows);
+      if (!model.level) map.grid = str;
+      else (map.grids ??= [])[model.level] = str;
       return true;
     },
+    rebuildAfterPaint: isBuildingPlan, // rooms, furniture and stairs follow the walls
     gridKind: true,
+    levelCount: interiorLevels,
+    legendFor: (map) => (isBuildingPlan(map) ? ['Thin bar · Door', 'Blue line · Window', 'Arrow · Stairs'] : null),
+    stampKinds: [...FURNITURE_STAMPS, 'ruin', 'camp'],
+    clearEdits: {
+      has: (map) => !!map.grid || (map.grids || []).some(Boolean),
+      label: 'Reset painted edits',
+      confirm: 'Discard painted edits on every floor and return to the generated layout?',
+      run: (map) => { map.grid = null; map.grids = null; },
+    },
+  },
+  // encounter-scale maps of places outside (outdoorplans.js)
+  outdoor: {
+    label: 'Outdoor map',
+    size: (map) => { const { cols, rows } = outdoorParams(map.params); return [cols * SURFACE_CELL, rows * SURFACE_CELL]; },
+    defaults: defaultOutdoorParams,
+    buildModel: outdoorModel,
+    renderBase: (map, model, scale = 1, show = {}) => renderOutdoorBase(model || outdoorModel(map), scale, { ...show, coords: !!map.params.coords }, SURFACE_CELL),
+    keys: outdoorKeys, // notes on named spots, or on any square
+    keyPlaces: 'a named spot or any square',
+    numberedRooms: true,
+    numbered: 'place',
+    labelStyle: 'dark',
+    pieceCell: SURFACE_CELL,
+    oneGeneration: true, // there is no older look to keep
+    variants: [{ key: 'modern', label: 'Modern outdoor map', params: { place: 'street', era: 'modern' } }],
+    params: [
+      { key: 'place', label: 'Place', type: 'select', absent: 'forestroad', confirmGrid: true, options: outdoorPlaces },
+      { key: 'era', label: 'Period', type: 'select', absent: 'historical', confirmGrid: true, adjust: fitOutdoor,
+        options: { historical: 'Fantasy or historical', modern: '1920s to today' }, title: 'Modern places have cars, lampposts and flat roofs, and add a rail yard.' },
+      { key: 'ground', label: 'Ground', type: 'select', absent: 'auto', options: OUTDOOR_GROUNDS, title: 'The season or soil. It recolors the map and changes its trees; nothing moves.' },
+      { key: 'time', label: 'Time of day', type: 'select', absent: 'day', options: OUTDOOR_TIMES, title: 'At dusk and by night fires, lamps and doorways give light. Nothing moves.' },
+      { key: 'trees', label: 'Trees', type: 'slider', min: 0, max: 1, step: 0.05, absent: 0.5, confirmGrid: true },
+      { key: 'cols', label: 'Columns', type: 'number', min: 20, max: 64, absent: 40, confirmGrid: true },
+      { key: 'rows', label: 'Rows', type: 'number', min: 16, max: 48, absent: 28, confirmGrid: true, title: 'More rows than columns gives an upright map.' },
+      { key: 'furnished', label: 'Things standing about', type: 'checkbox', absent: true },
+      { key: 'coords', label: 'Square names', type: 'checkbox', absent: false, title: 'Letters across the top and numbers down the side, to call out squares at the table' },
+    ],
+    tools: [
+      { name: 'ground', label: '🌱 Open' },
+      { name: 'trees', label: '🌲 Trees' },
+      { name: 'brush', label: '🌿 Rough', title: 'Undergrowth, rubble or loose stone: slow going' },
+      { name: 'rock', label: '🪨 Rock', title: 'Crags nobody can walk through' },
+      { name: 'high', label: '⛰ High', title: 'Higher ground, with a ledge round it. A road or rough ground makes a way up.' },
+      { name: 'shallow', label: '💧 Shallow', title: 'Water you can wade through' },
+      { name: 'deep', label: '🌊 Deep', title: 'Water you have to swim' },
+      { name: 'road', label: '🛤 Road' },
+      { name: 'paving', label: '⬜ Paving' },
+      { name: 'field', label: '🌾 Field' },
+      { name: 'wall', label: '🧱 Wall' },
+      { name: 'building', label: '🏠 Building', title: 'A roof seen from above' },
+    ],
+    paint: 'grid',
+    cellSize: SURFACE_CELL,
+    paintCell(map, model, cx, cy, tool) {
+      if (cx < 0 || cy < 0 || cx >= model.cols || cy >= model.rows) return false;
+      if (!paintSquare(model, cx, cy, OUTDOOR_CODES[tool] ?? 0)) return false;
+      map.grid = outdoorToString(model.grid, model.cols, model.rows);
+      return true;
+    },
+    rebuildAfterPaint: () => true,
+    gridKind: true,
+    legendFor: () => ['Short strokes · A drop', 'Bushes or stones · Slow going', 'Dark water · Deep'],
     stampKinds: [...FURNITURE_STAMPS, 'ruin', 'camp'],
     clearEdits: {
       has: (map) => !!map.grid,
@@ -361,44 +506,66 @@ export const MAP_KINDS = {
     buildModel: (map, level = 0) => ({ ...dungeonGrid(map, level), level }),
     renderBase: renderDungeonBase,
     keys: dungeonKeys, // notes on rooms
+    keyPlaces: 'a room',
     numberedRooms: true, // exports offer room numbers on player images (baseAnnotations)
-    labelStyle: 'light',
+    labelStyle: (map) => (isDungeonPlan(map) && map.params.look === 'paper' ? 'dark' : 'light'),
+    pieceCell: CELL,
     params: [
-      { key: 'style', label: 'Style', type: 'select', options: DUNGEON_STYLES, absent: 'rooms', confirmGrid: true,
-        title: 'Built rooms, natural caverns, a crypt, mine workings or sewers' },
+      // absent = 'plain': dungeons made before the furnished plans keep the
+      // layout they have, painted walls and all
+      { key: 'plan', label: 'Layout', type: 'select', absent: 'plain', confirmGrid: true, show: (p) => p.generation === '1.8', adjust: fitDelve,
+        options: { full: 'Varied and furnished', plain: 'Plain (older)' },
+        title: 'Varied and furnished gives every style several layouts, rooms with a purpose, hidden rooms, water and matching stairs.' },
+      { key: 'style', label: 'Style', type: 'select', options: (p) => (isDungeonPlan({ params: p }) ? DELVE_STYLES : DUNGEON_STYLES), absent: 'rooms', confirmGrid: true, adjust: fitDelve,
+        title: 'Built rooms, natural caverns, a crypt, a temple, mine workings, sewers or a prison' },
+      { key: 'arrange', label: 'Arrangement', type: 'select', absent: 'auto', options: arrangements, confirmGrid: true, show: (p) => isDungeonPlan({ params: p }),
+        title: 'How the rooms are laid out. Surprise me picks one from the seed, and another for each level below.' },
+      { key: 'state', label: 'Condition', type: 'select', absent: 'old', options: DELVE_STATES, confirmGrid: true, show: (p) => isDungeonPlan({ params: p }),
+        title: 'In use is swept and lit; an abandoned place gathers webs and dust; a ruin has fallen in here and there.' },
+      { key: 'water', label: 'Water', type: 'select', absent: 'some', options: DELVE_WATER, confirmGrid: true, show: (p) => isDungeonPlan({ params: p }) },
+      { key: 'look', label: 'Look', type: 'select', absent: 'stone', options: DELVE_LOOKS, show: (p) => isDungeonPlan({ params: p }),
+        title: 'Ink on paper saves ink when you print the map' },
       { key: 'cols', label: 'Columns', type: 'number', min: 16, max: 70, absent: 42, confirmGrid: true },
       { key: 'rows', label: 'Rows', type: 'number', min: 12, max: 50, absent: 27, confirmGrid: true },
       { key: 'levels', label: 'Levels', type: 'number', min: 1, max: 5, absent: 1,
         title: 'Floors below the first. Stairs are carved between freshly generated levels; painted levels keep your own stairs.' },
       { key: 'rooms', label: 'Rooms', type: 'slider', min: 3, max: 18, step: 1, absent: 9, confirmGrid: true,
-        show: (p) => (p.style || 'rooms') === 'rooms' },
+        show: (p) => isDungeonPlan({ params: p }) || (p.style || 'rooms') === 'rooms' },
       { key: 'loops', label: 'Loops', type: 'slider', min: 0, max: 1, step: 0.05, absent: 0.25, confirmGrid: true,
-        show: (p) => (p.style || 'rooms') === 'rooms' },
+        show: (p) => isDungeonPlan({ params: p }) || (p.style || 'rooms') === 'rooms', title: 'How often there is a second way round' },
+      { key: 'vaults', label: 'Hidden rooms', type: 'checkbox', absent: true, confirmGrid: true, show: (p) => isDungeonPlan({ params: p }),
+        title: 'A room or two behind a secret door. Players see plain rock until you paint the door open.' },
+      { key: 'furnished', label: 'Furnished', type: 'checkbox', absent: true, show: (p) => isDungeonPlan({ params: p }) },
     ],
     tools: [
       { name: 'floor', label: '⬜ Floor' },
       { name: 'wall', label: '⬛ Wall' },
-      { name: 'door', label: '🚪 Door' },
-      { name: 'stairdown', label: '⇩ Stairs', title: 'Stairs down to the next level' },
-      { name: 'stairup', label: '⇧ Stairs', title: 'Stairs up to the level above' },
+      { name: 'door', one: true, label: '🚪 Door' },
+      { name: 'stairdown', one: true, label: '⇩ Stairs', title: 'Stairs down to the next level' },
+      { name: 'stairup', one: true, label: '⇧ Stairs', title: 'Stairs up to the level above' },
+      { name: 'water', label: '💧 Water', show: (p) => isDungeonPlan({ params: p }) },
+      { name: 'chasm', label: '🕳 Chasm', title: 'A drop nobody can walk across', show: (p) => isDungeonPlan({ params: p }) },
+      { name: 'secretdoor', one: true, label: '🔒 Secret door', title: 'You see a secret door; players see plain rock, and rooms only it leads to stay hidden from them', show: (p) => isDungeonPlan({ params: p }) },
     ],
     paint: 'grid',
     cellSize: CELL,
     paintCell(map, model, cx, cy, tool) {
       if (cx < 0 || cy < 0 || cx >= model.cols || cy >= model.rows) return false;
-      const val = tool === 'floor' ? FLOOR : tool === 'wall' ? SOLID
-        : tool === 'stairdown' ? STAIR_DOWN : tool === 'stairup' ? STAIR_UP : DOOR;
+      // the last three are the furnished plans' own (dungeonsite.js codes)
+      const val = { floor: FLOOR, wall: SOLID, stairdown: STAIR_DOWN, stairup: STAIR_UP, secretdoor: 5, water: 6, chasm: 7 }[tool] ?? DOOR;
       const i = cy * model.cols + cx;
       if (model.grid[i] === val) return false;
       model.grid[i] = val;
-      const str = gridToString(model.grid, model.cols, model.rows);
+      const str = (model.plan === 'delve' ? delveToString : gridToString)(model.grid, model.cols, model.rows);
       // level 1 lives in map.grid exactly as it always has; deeper floors in map.grids[n]
       if (!model.level) map.grid = str;
       else { (map.grids ??= [])[model.level] = str; }
       return true;
     },
+    rebuildAfterPaint: isDungeonPlan, // rooms, furniture and stairs follow the walls
     gridKind: true,
     levelCount: dungeonLevels,
+    legendFor: (map) => (isDungeonPlan(map) ? ['Bar across a gap · Door', 'Arrow · Stairs'] : null),
     clearEdits: {
       has: (map) => !!map.grid || (map.grids || []).some(Boolean),
       label: 'Reset painted edits',
@@ -406,13 +573,34 @@ export const MAP_KINDS = {
       run: (map) => { map.grid = null; map.grids = null; },
     },
   },
+  // last in every list: a map the GM already has, as a picture (picturemap.js)
+  image: {
+    label: 'Your own picture',
+    pictures: true,
+    seedless: true,
+    oneGeneration: true,
+    size: pictureSize,
+    defaults: () => ({ grid: 'none', across: 30 }),
+    buildModel: pictureModel,
+    keys: pictureKeys,
+    keyPlaces: 'anywhere on the picture',
+    renderBase: renderPictureBase,
+    labelStyle: 'dark',
+    params: [
+      { key: 'grid', label: 'Grid', type: 'select', absent: 'none', options: GRIDS, title: 'A grid drawn over the picture, for you and for players.' },
+      { key: 'across', label: 'How many across', type: 'number', min: 2, max: 300, step: 1, absent: 30, show: (p) => GRIDS[p.grid] && p.grid !== 'none', title: 'How many squares or hexes fit across the picture. To match a grid already in the picture, count its squares.' },
+      { key: 'gridX', label: 'Slide right', type: 'slider', min: 0, max: 1, step: 0.02, absent: 0, show: (p) => GRIDS[p.grid] && p.grid !== 'none' },
+      { key: 'gridY', label: 'Slide down', type: 'slider', min: 0, max: 1, step: 0.02, absent: 0, show: (p) => GRIDS[p.grid] && p.grid !== 'none' },
+      { key: 'gridInk', label: 'Grid lines', type: 'select', absent: 'dark', options: GRID_INKS, show: (p) => GRIDS[p.grid] && p.grid !== 'none' },
+    ],
+  },
 };
 
 for (const [key,def] of Object.entries(MAP_KINDS)) {
-  def.params.unshift({key:'generation',label:'Generation',type:'select',absent:'legacy',options:{legacy:'Original generation','1.8':'1.8 · improved generation'},confirmGrid:true,regeneratesSites:['world:','nation:','region:','landmark:']});
+  if (!def.oneGeneration) def.params.unshift({key:'generation',label:'Generation',type:'select',absent:'legacy',options:{legacy:'Original generation','1.8':'1.8 · improved generation'},confirmGrid:true,regeneratesSites:['world:','nation:','region:','landmark:','feature:']});
   def.params.push(
     {key:'cartography',label:'Print style',type:'select',absent:'original',options:{original:'Original colors',parchment:'Parchment',atlas:'Clean atlas',ink:'Ink saving'}},
-    {key:'legend',label:'Map legend',type:'checkbox',absent:false},
+    ...(def.pictures ? [] : [{key:'legend',label:'Map legend',type:'checkbox',absent:false}]),
     {key:'distance',label:'Map width',type:'number',absent:0,min:0,max:100000,title:'Set the distance across the full map width. Zero hides the scale bar.'},
     {key:'units',label:'Distance unit',type:'select',absent:'km',options:{km:'Kilometers',mi:'Miles',m:'Meters',ft:'Feet'},show:p=>Number(p.distance)>0});
   def.legend = key==='world'?['Settlement symbols · Towns & capitals','Dashed boundary · Nation','Blue line · River']:key==='region'?['Settlement & landmark symbols','Dashed road   Dotted ferry','Paired bars · River crossing']:key==='town'?['Colored roofs · District uses','Heavy roads · Main streets','Brown jetties · Docks']:['D · Door','Number · Room','Stair arrows · Floor connection'];
@@ -425,6 +613,17 @@ MAP_KINDS.town.params.splice(1,0,{key:'character',label:'Town character',type:'s
 MAP_KINDS.town.params.splice(2,0,
   {key:'harborDepth',label:'Harbor inlet',type:'slider',min:0,max:1,step:.1,absent:.6,show:p=>p.generation==='1.8'&&p.layout==='coastal',preview:true},
   {key:'docks',label:'Working docks',type:'slider',min:1,max:9,step:1,absent:5,show:p=>p.generation==='1.8'&&p.layout==='coastal',preview:true});
+// settings that put a town's named buildings somewhere else, and so may lose
+// the maps opened from them
+for (const spec of MAP_KINDS.town.params) if (['layout', 'size', 'density', 'river', 'character', 'harborDepth'].includes(spec.key)) spec.regeneratesSites = ['landmark:'];
+/** The decade brings its usual look along, and curving suburbs came later. */
+function fitYears(p) {
+  const old = inTwenties(p);
+  if (old && (p.modernTheme || 'day') === 'day') p.modernTheme = 'atlas';
+  else if (!old && p.modernTheme === 'atlas') p.modernTheme = 'day';
+  if (old && p.modernLayout === 'sprawl') p.modernLayout = 'auto';
+}
+const { sprawl, ...OLD_LAYOUTS } = MODERN_LAYOUTS;
 // modern towns (1.9): an era param read straight from map.params by town.js,
 // its own layout and palette, and the historical controls hidden
 for (const spec of MAP_KINDS.town.params) {
@@ -434,18 +633,27 @@ for (const spec of MAP_KINDS.town.params) {
 MAP_KINDS.town.params.unshift(
   { key: 'era', label: 'Era', type: 'select', absent: 'historical', options: { historical: 'Historical', modern: 'Modern' }, confirmGrid: true, regeneratesSites: ['landmark:'],
     title: 'Modern towns have avenues and suburbs, a railway and modern landmarks. Changing the era redraws the whole town.' },
-  { key: 'modernLayout', label: 'Layout', type: 'select', options: MODERN_LAYOUTS, absent: 'auto', show: (p) => p.era === 'modern', regeneratesSites: ['landmark:'] },
+  { key: 'years', label: 'Years', type: 'select', options: YEARS, absent: '', show: (p) => p.era === 'modern', regeneratesSites: ['landmark:'], adjust: fitYears,
+    title: 'The 1920s keep the water, the railway and the main streets where they are, and bring streetcars, farms at the edge of town and the landmarks of the day.' },
+  { key: 'modernLayout', label: 'Layout', type: 'select', options: (p) => (inTwenties(p) ? OLD_LAYOUTS : MODERN_LAYOUTS), absent: 'auto', show: (p) => p.era === 'modern', regeneratesSites: ['landmark:'] },
   { key: 'modernTheme', label: 'Palette', type: 'select', options: MODERN_THEMES, absent: 'day', show: (p) => p.era === 'modern',
     title: 'Night recolors the map only; nothing moves.' });
 // towns opened from a world or region map (1.9): this map's choice, else the
 // world default; nothing on this map is drawn differently
 for (const kind of ['world', 'region']) MAP_KINDS[kind].params.push({ key: 'townEra', label: 'Towns opened here', type: 'select', absent: '', noRebuild: true,
-  options: { '': 'World default', historical: 'Historical', modern: 'Modern' },
-  title: 'The era of town maps you open from this map. World default follows the setting on the Maps page.' });
-const buildingParam=MAP_KINDS.interior.params.find(p=>p.key==='building');
-Object.assign(buildingParam.options,{manor:'Manor',workshop:'Workshop'});
+  options: { '': kind === 'region' ? 'To match' : 'World default', historical: 'Historical', '1920s': 'The 1920s', modern: 'Modern' },
+  title: kind === 'region' ? 'The era of town maps you open from this map. To match follows this map’s period, or else the setting on the Maps page.'
+    : 'The era of the town and region maps you open from this map. World default follows the setting on the Maps page.' });
 for(const def of Object.values(MAP_KINDS))for(const spec of def.params) {
   if(spec.regeneratesSites||spec.confirmGrid||['size','density','walls','river','layout','character','levels','roads','wind'].includes(spec.key))spec.preview=true;
+}
+
+/** What a map is called in lists: its kind, or the variant it is. */
+export function mapLabel(map) {
+  const def = MAP_KINDS[map?.kind], p = map?.params || {};
+  if (!def) return map?.kind || '';
+  const is = (v) => ('era' in v.params ? p.era === v.params.era && (map.kind !== 'town' || inTwenties(p) === inTwenties(v.params)) && (!v.params.modernLayout || p.modernLayout === v.params.modernLayout) : Object.entries(v.params).every(([k, val]) => p[k] === val));
+  return [...(def.variants || [])].reverse().find(is)?.label || def.label;
 }
 
 /** Every map a GM can create: each kind, plus its variants (1.9). */
@@ -456,11 +664,15 @@ export function mapChoices() {
   ]);
 }
 
-/** newMap() for a mapChoices() value. */
-export function newMapFrom(value) {
+/** newMap() for a mapChoices() value. Region, building and outdoor maps start
+ *  out in the era of the world's towns; a town is whichever was chosen. */
+export function newMapFrom(value, world = null, period = world?.period) {
   const choice = mapChoices().find((c) => c.value === value) || mapChoices()[0];
   const map = newMap(choice.kind);
   Object.assign(map.params, choice.params);
+  if (choice.kind !== 'town') setEra(map, townEraOf(world, period));
+  if (choice.kind === 'interior') fitBuilding(map.params);
+  if (choice.kind === 'outdoor') fitOutdoor(map.params);
   return map;
 }
 
@@ -518,15 +730,25 @@ const STAMP_DEFAULT_COLOR = {
 };
 
 export function newStamp(x, y, opts = {}) {
-  const kind = STAMP_KINDS[opts.kind] ? opts.kind : 'house';
+  const kind = STAMP_KINDS[opts.kind] || placedPiece(opts.kind) ? opts.kind : 'house';
   return {
     id: uid(), x, y, kind,
     size: opts.size || 1,
-    color: opts.color || STAMP_DEFAULT_COLOR[kind],
+    color: opts.color || STAMP_DEFAULT_COLOR[kind] || '',
     label: opts.label || '',
     secret: !!opts.secret,
     to: opts.to || null,
+    ...(opts.rot ? { rot: opts.rot } : {}), // degrees; only pieces turn
   };
+}
+
+export const stampLabel = (kind) => STAMP_KINDS[kind] || placedPiece(kind)?.label || kind;
+
+/** Half the width and height of a placed object in native pixels, before it
+ *  is turned. */
+export function stampReach(stamp, map) {
+  const p = placedPiece(stamp.kind), size = stamp.size || 1, cell = MAP_KINDS[map.kind].pieceCell || 26;
+  return p ? [p.w * cell * size / 2, p.d * cell * size / 2] : [16 * size, 16 * size];
 }
 
 const INK = '#2e2318';
@@ -928,7 +1150,8 @@ function drawShape(ctx, shape, x, y, r, color) {
  * opts.numbered — numbered badges on markers+stamps for the printed map key
  */
 export function drawOverlay(ctx, map, W, H, opts = {}) {
-  const style = MAP_KINDS[map.kind]?.labelStyle || 'light';
+  const labelStyle = MAP_KINDS[map.kind]?.labelStyle;
+  const style = (typeof labelStyle === 'function' ? labelStyle(map) : labelStyle) || 'light';
   // multi-level kinds place overlay items per level; absent = the first level,
   // so every pre-levels map draws exactly as before
   const lvl = opts.level || 0;
@@ -955,9 +1178,10 @@ export function drawOverlay(ctx, map, W, H, opts = {}) {
   };
 
   // drawn paths sit right on the terrain, under everything hand-placed
+  const inHiddenRoom = hiddenSpots(map, opts.gm);
   for (const path of map.paths || []) {
     if (path.secret && !opts.gm) continue;
-    if (!onLevel(path)) continue;
+    if (!onLevel(path) || inHiddenRoom(path)) continue;
     drawMapPath(ctx, path, W, H);
     if (opts.selected === path.id && path.pts?.length) {
       const [mx, my] = path.pts[(path.pts.length / 2) | 0];
@@ -967,8 +1191,18 @@ export function drawOverlay(ctx, map, W, H, opts = {}) {
 
   for (const s of map.stamps || []) {
     if (!overlayVisible(s, opts)) continue;
-    if (!onLevel(s)) continue;
+    if (!onLevel(s) || inHiddenRoom(s)) continue;
     const x = s.x * W, y = s.y * H;
+    if (placedPiece(s.kind)) {
+      // furniture draws at the map's own scale, without the parchment token
+      const [rx, ry] = stampReach(s, map), turned = Math.abs(Math.sin((s.rot || 0) * Math.PI / 180));
+      const half = ry + (rx - ry) * turned;
+      drawPlacedPiece(ctx, s, x, y, MAP_KINDS[map.kind].pieceCell);
+      if (s.secret) secretHalo(x, y, Math.max(rx, ry) + 4);
+      if (!opts.numbered && s.label) itemLabel(s.label, x, y + half + 2);
+      if (opts.selected === s.id) highlight(ctx, x, y, Math.max(rx, ry) + 6);
+      continue;
+    }
     drawStamp(ctx, s, x, y, style === 'light');
     if (s.secret) secretHalo(x, y, 16 * (s.size || 1));
     if (!opts.numbered && s.label) itemLabel(s.label, x, y + 13 * (s.size || 1) + 2);
@@ -976,7 +1210,7 @@ export function drawOverlay(ctx, map, W, H, opts = {}) {
   }
 
   for (const lb of map.labels || []) {
-    if (!onLevel(lb)) continue;
+    if (!overlayVisible(lb, opts) || !onLevel(lb) || inHiddenRoom(lb)) continue;
     const x = lb.x * W, y = lb.y * H;
     ctx.font = `italic ${lb.size}px Georgia, serif`;
     ctx.textAlign = 'center';
@@ -993,12 +1227,19 @@ export function drawOverlay(ctx, map, W, H, opts = {}) {
       ctx.fillStyle = '#3a2a18';
     }
     ctx.fillText(lb.text, x, y);
+    if (lb.secret) { // a dashed rule under it, as a ring would strike through the words
+      const half = ctx.measureText(lb.text).width / 2;
+      ctx.save();
+      ctx.strokeStyle = '#b48cf2'; ctx.lineWidth = 1.6; ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(x - half, y + lb.size * 0.62); ctx.lineTo(x + half, y + lb.size * 0.62); ctx.stroke();
+      ctx.restore();
+    }
     if (opts.selected === lb.id) highlight(ctx, x, y, ctx.measureText(lb.text).width / 2 + 10);
   }
 
   for (const mk of map.markers || []) {
     if (!overlayVisible(mk, opts)) continue;
-    if (!onLevel(mk)) continue;
+    if (!onLevel(mk) || inHiddenRoom(mk)) continue;
     const x = mk.x * W, y = mk.y * H;
     drawShape(ctx, mk.shape, x, y, 7, mk.color);
     if (mk.secret) secretHalo(x, y, 13);
@@ -1052,7 +1293,7 @@ function highlight(ctx, x, y, r) {
  * a per-render choice, not a stored flag.
  */
 export function baseAnnotations(opts = {}) {
-  return opts.gm ? { roomNumbers: true, guidance: true } : { roomNumbers: !!opts.roomNumbers, guidance: false };
+  return opts.gm ? { gm: true, roomNumbers: true, guidance: true } : { gm: false, roomNumbers: !!opts.roomNumbers, guidance: false };
 }
 
 /**

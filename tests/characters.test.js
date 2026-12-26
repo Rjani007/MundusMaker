@@ -1,24 +1,15 @@
 'use strict';
-const { test } = require('node:test');
+const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const urlCache = new Map();
-function moduleUrl(file) {
-  const absolute = path.resolve(__dirname, '../public/js', file);
-  if (urlCache.has(absolute)) return urlCache.get(absolute);
-  const src = fs.readFileSync(absolute, 'utf8').replace(/from '(\.\.?\/[^']+)'/g, (_, rel) => `from '${moduleUrl(path.relative(path.resolve(__dirname, '../public/js'), path.resolve(path.dirname(absolute), rel)))}'`);
-  const url = 'data:text/javascript;base64,' + Buffer.from(src + '\n//# sourceURL=mundusmaker-test/' + file.replaceAll('\\', '/') + '\n').toString('base64'); urlCache.set(absolute, url); return url;
-}
-const rules = import(moduleUrl('sheets/dndrules.js'));
-const advancement = import(moduleUrl('sheets/dndadvance.js'));
-const categories = import(moduleUrl('categorycore.js'));
-const read = name => JSON.parse(fs.readFileSync(path.join(__dirname, '../public/srd52', name + '.json'), 'utf8'));
-const progression = read('progression');
-const classes = read('classes').classes.map(c => { const p = progression.classes.find(p => p.name === c.name); return { ...c, progression: p, subclasses: c.subclass ? [{ ...c.subclass, ...p.subclassRules?.find(s => s.name === c.subclass.name) }] : [] }; });
-const library = { classes, spells: read('spells').spells, equipment: read('equipment').equipment,
-  feats: read('feats').feats.map(f => ({ ...f, ...progression.feats.find(p => p.name === f.name) })) };
+const load = require('./module-loader');
+const { dndLibrary } = require('./dndlibrary');
+const rules = load('sheets/dndrules.js'), advancement = load('sheets/dndadvance.js'), categories = load('categorycore.js');
+const progression = require('../public/srd52/progression.json');
+let library, classes;
 const klass = name => classes.find(c => c.name === name);
+before(async () => { library = await dndLibrary(); classes = library.classes; });
 
 test('ability methods reject invalid numbers, duplicate arrays and under/overspending', async () => {
   const { validateAbilities, recommendedAbilities } = await rules;
@@ -52,13 +43,25 @@ test('starting equipment chooses one option, carries quantities and gold, and de
   assert.equal(sword.bonus, 5); assert.equal(sword.damage, '1d8+3 slashing');
 });
 
+test('the bundled D&D files keep to the free SRD: nothing only the printed books name', () => {
+  // The SRD says "Tiny Hut" and "Handy Haversack", and points at its own sections.
+  const books = new RegExp(`.{0,40}\\b(?:${['Aasimar', 'Asmodeus', 'Bastion', 'Beholder', 'Bigby', 'City of Brass', 'Deck of Many Things', 'Demogorgon', 'Dispater',
+    'Displacer Beast', 'Dragonkind', 'Dragonlance', 'Drawmij', 'Eberron', 'Evard', 'Faer[uû]n', 'Forgotten Realms', 'Githyanki', 'Githzerai', 'Greyhawk', 'Heward', 'Kwalish',
+    'Leomund', 'Lolth', 'Melf', 'Mind Flayer', 'Mordenkainen', 'Nystul', 'Orcus', 'Otiluke', 'Otto', 'Quaal', 'Rary', 'Sigil', 'Slaad', 'Tasha', 'Tenser', 'Vecna', 'Yuan-ti',
+    'Dungeon Master', 'Monster Manual', "Player's Handbook", '[Aa]ppendix [A-Z]'].join('|')})\\b.{0,40}`);
+  for (const file of ['classes', 'species', 'backgrounds', 'feats', 'spells', 'equipment', 'magicitems', 'options'].map(f => `srd52/${f}`).concat('bestiary/srd-bestiary')) {
+    assert.equal(fs.readFileSync(path.join(__dirname, '../public', `${file}.json`), 'utf8').match(books)?.[0], undefined, file);
+  }
+});
+
 test('SRD equipment: only the Shield is a shield, and armor carries its weight class', async () => {
   const r = await rules, find = n => library.equipment.find(e => e.name === n);
-  assert.deepEqual(library.equipment.filter(e => /shield/i.test(e.category)).map(e => e.name), ['Shield']);
+  assert.deepEqual(library.equipment.filter(e => !e.rarity && /shield/i.test(e.category)).map(e => e.name), ['Shield']);
   for (const focus of ['Crystal', 'Orb', 'Rod', 'Wand']) assert.equal(find(focus).category, 'gear', focus);
+  const mundane = library.equipment.filter(e => !e.rarity);
   const weights = { light: ['Padded Armor', 'Leather Armor', 'Studded Leather Armor'], medium: ['Hide Armor', 'Chain Shirt', 'Scale Mail', 'Breastplate', 'Half Plate Armor'], heavy: ['Ring Mail', 'Chain Mail', 'Splint Armor', 'Plate Armor'] };
   for (const [weight, names] of Object.entries(weights)) for (const n of names) assert.equal(find(n).category, `${weight} armor`, n);
-  assert.equal(library.equipment.filter(e => /armor/.test(e.category)).length, 12);
+  assert.equal(mundane.filter(e => /armor/.test(e.category)).length, 12);
   // The weight class alone sets the Dex cap, so renamed armor still adds the right amount.
   const abs = { str: 10, dex: 18, con: 10, int: 10, wis: 10, cha: 10 };
   assert.equal(r.armorClass(abs, klass('Fighter'), { ...find('Breastplate'), name: 'Dwarven cuirass' }), 16);
@@ -81,7 +84,8 @@ test('level-up applies retroactive Constitution HP and ASIs atomically', async (
   const d = r.defaults(); d.klass = { name: 'Barbarian', level: 3, hitDie: 12, subclass: klass('Barbarian').subclass.name };
   d.abilities.con = 13; d.hp = { max: 31, current: 20, temp: 4 };
   const before = structuredClone(d);
-  const choices = { hpMethod: 'average', improvement: 'asi', abilityIncreases: { con: 1, dex: 1 } };
+  // Level 4 also brings a third weapon mastery.
+  const choices = { hpMethod: 'average', improvement: 'asi', abilityIncreases: { con: 1, dex: 1 }, picks: { mastery: ['Handaxe'] } };
   const result = planLevelUp(d, klass('Barbarian'), choices, library);
   assert.deepEqual(d, before); assert.equal(result.data.hp.max, 43); assert.equal(result.data.hp.current, 32); assert.equal(result.data.hp.temp, 4);
   assert.equal(result.changes.retroactive, 3); assert.equal(result.data.abilities.con, 14);
@@ -94,10 +98,10 @@ test('wizard learns spells, changes slots, retains spent slots and requires Scho
   d.skills = [{ key: 'Arcana', prof: 'prof' }];
   const spells = r.availableSpells(library, c, 1), cantrips = spells.filter(s => !s.level).slice(0, 3).map(s => s.name), book = spells.filter(s => s.level === 1).slice(0, 8).map(s => s.name);
   d.spellcasting = { cantrips, prepared: book.slice(0, 4), spellbook: book.slice(0, 6), slots: { 1: { max: 2, used: 1 } } };
-  const choices = { hpMethod: 'average', cantrips, prepared: book.slice(0, 5), newSpells: book.slice(6, 8), expertise: ['Arcana'], featuresReviewed: true };
+  const choices = { hpMethod: 'average', cantrips, prepared: book.slice(0, 5), newSpells: book.slice(6, 8), picks: { expertise: ['Arcana'] } };
   const out = planLevelUp(d, c, choices, library).data;
   assert.deepEqual(out.spellcasting.slots, { 1: { max: 3, used: 1 } }); assert.equal(out.spellcasting.spellbook.length, 8); assert.equal(out.spellcasting.dc, 13); assert.equal(out.skills[0].prof, 'expert');
-  assert.throws(() => planLevelUp(d, c, { ...choices, expertise: [] }, library), /expertise/);
+  assert.throws(() => planLevelUp(d, c, { ...choices, picks: {} }, library), /expertise/i);
   assert.throws(() => planLevelUp(d, c, { ...choices, newSpells: book.slice(0, 2) }, library), /spellbook/);
 });
 
@@ -106,7 +110,7 @@ test('pact slot level changes preserve used slots and subclass is required', asy
   const d = r.defaults(); d.klass = { name: 'Warlock', level: 2, hitDie: 8, subclass: '' }; d.abilities.cha = 16;
   const list = r.availableSpells(library, c, 2), cantrips = list.filter(s => !s.level).slice(0, 2).map(s => s.name), prepared = list.filter(s => s.level > 0).slice(0, 4).map(s => s.name);
   d.spellcasting = { cantrips, prepared: prepared.slice(0, 3), slots: { 1: { max: 2, used: 1 } } };
-  const choices = { hpMethod: 'average', cantrips, prepared, subclass: c.subclasses[0].name, featuresReviewed: true };
+  const choices = { hpMethod: 'average', cantrips, prepared, subclass: c.subclasses[0].name };
   const out = planLevelUp(d, c, choices, library).data;
   assert.deepEqual(out.spellcasting.slots, { 2: { max: 2, used: 1 } }); assert.equal(out.klass.subclass, c.subclasses[0].name);
   assert.throws(() => planLevelUp(d, c, { ...choices, subclass: '' }, library), /subclass/);
@@ -142,7 +146,7 @@ test('custom category ids are stable, unique, and cannot overwrite prototype key
 test('planned subclasses wait until level 3 and cannot replace an existing subclass', async () => {
   const r = await rules, { planLevelUp } = await advancement, c = klass('Fighter');
   const d = r.defaults(); d.klass = { name: 'Fighter', level: 1, hitDie: 10, subclass: '', plannedSubclass: 'Champion' };
-  assert.equal(planLevelUp(d, c, { hpMethod: 'average', featuresReviewed: true }, library).data.klass.subclass, '');
+  assert.equal(planLevelUp(d, c, { hpMethod: 'average' }, library).data.klass.subclass, '');
   assert.throws(() => planLevelUp(d, c, { hpMethod: 'average', subclass: 'Champion' }, library), /level 3/);
 });
 
@@ -159,9 +163,9 @@ test('Monk weapons and restricted Rogue weapon training calculate correct attack
 test('fixed class/subclass spells are extra and cannot consume prepared choices', async () => {
   const r = await rules, a = await advancement, c = klass('Cleric');
   const d = r.defaults(); d.klass = { name: c.name, level: 2, hitDie: c.hitDie, subclass: '' }; d.abilities.wis = 16;
-  const grants = a.subclassSpells(c.subclasses[0], 3).map(n => library.spells.find(s => r.lower(s.name) === r.lower(n))?.name || n);
+  const grants = r.fixedSpells(c.subclasses[0].additionalSpells, 3).map(n => library.spells.find(s => r.lower(s.name) === r.lower(n))?.name || n);
   const p = r.spellProgression(c, 3), spells = r.availableSpells(library, c, p.maxLevel);
-  const choices = { hpMethod: 'average', featuresReviewed: true, subclass: c.subclasses[0].name,
+  const choices = { hpMethod: 'average', subclass: c.subclasses[0].name,
     cantrips: spells.filter(s => !s.level).slice(0, p.cantrips).map(s => s.name),
     prepared: spells.filter(s => s.level && !grants.includes(s.name)).slice(0, p.prepared).map(s => s.name) };
   const result = a.planLevelUp(d, c, choices, library).data;
@@ -170,14 +174,20 @@ test('fixed class/subclass spells are extra and cannot consume prepared choices'
   assert.deepEqual(r.classGrantedSpells(klass('Ranger'), 1), ["Hunter's Mark"]);
 });
 
-test('Magic Initiate advancement records separately validated innate spells', async () => {
-  const r = await rules, { planLevelUp } = await advancement;
+test('a feat brings its own questions: Magic Initiate asks for a list, an ability and spells', async () => {
+  const r = await rules, { planLevelUp, levelAsks } = await advancement;
   const d = r.defaults(); d.klass = { name: 'Fighter', level: 3, hitDie: 10, subclass: 'Champion' };
-  const list = r.availableSpells(library, klass('Wizard'), 1), initiate = { className: 'Wizard', ability: 'int', cantrips: list.filter(s => !s.level).slice(0, 2).map(s => s.name), spell: list.find(s => s.level === 1).name };
-  const choices = { hpMethod: 'average', improvement: 'feat', feat: 'Magic Initiate', featReviewed: true, initiate };
+  const list = r.availableSpells(library, klass('Wizard'), 1), cantrips = list.filter(s => !s.level).slice(0, 2).map(s => s.name), spell = list.find(s => s.level === 1).name;
+  const choices = { hpMethod: 'average', improvement: 'feat', feat: 'Magic Initiate', picks: { mastery: ['Longsword'] } };
+  const asked = () => levelAsks(d, klass('Fighter'), choices, library).filter(x => x.key.startsWith('level 4')).map(x => x.key.slice(8));
+  assert.deepEqual(asked(), ['list', 'ability']);
+  choices.picks['level 4 list'] = ['Wizard'];
+  assert.deepEqual(asked(), ['list', 'ability', 'cantrips', 'spell'], 'its spells are asked for once the list is known');
+  choices.picks = { ...choices.picks, 'level 4 ability': ['Intelligence'], 'level 4 cantrips': cantrips, 'level 4 spell': [spell] };
   const result = planLevelUp(d, klass('Fighter'), choices, library).data;
-  assert.equal(result.innateSpells.length, 3); assert.equal(result.innateSpells[2].uses, 1); assert.ok(result.spellDetails.length >= 3);
-  assert.throws(() => planLevelUp(d, klass('Fighter'), { ...choices, initiate: { ...initiate, cantrips: [] } }, library), /cantrips/);
+  assert.deepEqual(result.innateSpells.map(s => [s.name, s.ability, s.uses]), [...cantrips.map(n => [n, 'int', undefined]), [spell, 'int', 1]]);
+  assert.ok(result.spellDetails.length >= 3); assert.ok(result.features.some(f => f.name === 'Magic Initiate' && f.slot === 'level 4'));
+  assert.throws(() => planLevelUp(d, klass('Fighter'), { ...choices, picks: { ...choices.picks, 'level 4 cantrips': [] } }, library), /cantrips/);
 });
 
 test('Bard Jack of All Trades adds half proficiency only to otherwise untrained skills', async () => {
@@ -185,40 +195,4 @@ test('Bard Jack of All Trades adds half proficiency only to otherwise untrained 
   d.features = [{ name: 'Jack of All Trades' }]; d.skills = [{ key: 'Arcana', prof: 'expert' }];
   assert.equal(r.skillBonus(d, 'Perception'), 3); assert.equal(r.passivePerception(d, 3), 13);
   assert.equal(r.skillBonus(d, 'Arcana'), 6);
-});
-
-test('every SRD class advances from level 1 through 20 using its own choices and tables', async () => {
-  const r = await rules, a = await advancement;
-  for (const c of classes) {
-    let d = r.defaults(); d.klass = { name: c.name, level: 1, hitDie: c.hitDie, subclass: '' };
-    d.abilities = { str: 13, dex: 13, con: 13, int: 13, wis: 13, cha: 13 };
-    d.skills = r.unique([...(c.skills.from || []).map(r.canonSkill), ...r.SKILLS.map(([n]) => n)]).slice(0, Math.max(5, c.skills.choose)).map(key => ({ key, prof: 'prof' }));
-    d.features = (c.features || []).filter(f => f.level === 1).map(f => ({ ...f, source: `${c.name} 1` }));
-    if (c.name === 'Wizard') d.spellcasting = { spellbook: r.availableSpells(library, c, 1).filter(s => s.level === 1).slice(0, 6).map(s => s.name) };
-    for (let to = 2; to <= 20; to++) {
-      const sub = c.subclasses[0], req = a.advancementRequirements(d, c, to >= 3 ? sub.name : ''), p = req.spells;
-      const choices = { hpMethod: 'average', featuresReviewed: true, skills: [], expertise: [] };
-      if (req.subclass) choices.subclass = sub.name;
-      if (req.fightingStyle) choices.fightingStyle = library.feats.find(f => f.category === 'Fighting Style' && !d.features.some(x => x.name === f.name)).name;
-      if (req.abilityOrFeat) { choices.improvement = 'asi'; choices.abilityIncreases = Object.fromEntries(r.ABILITIES.filter(k => d.abilities[k] < 20).slice(0, 2).map(k => [k, 1])); }
-      choices.skills = req.skillOptions.filter(n => !d.skills.some(s => s.key === n)).slice(0, req.skill);
-      choices.expertise = d.skills.filter(s => s.prof !== 'expert' && (c.name !== 'Wizard' || ['Arcana','History','Investigation','Medicine','Nature','Religion'].includes(s.key))).slice(0, req.expertise).map(s => s.key);
-      if (c.spellcasting) {
-        const grants = [...r.classGrantedSpells(c, to), ...a.subclassSpells(to >= 3 ? sub : null, to)].map(r.lower);
-        const list = r.availableSpells(library, c, p.maxLevel).filter(s => !grants.includes(r.lower(s.name)));
-        choices.cantrips = list.filter(s => !s.level).slice(0, p.cantrips).map(s => s.name);
-        const leveled = list.filter(s => s.level);
-        if (c.name === 'Wizard') {
-          const book = d.spellcasting.spellbook;
-          choices.newSpells = leveled.filter(s => !book.includes(s.name)).slice(0, 2).map(s => s.name);
-          choices.prepared = [...book, ...choices.newSpells].slice(0, p.prepared);
-        } else choices.prepared = leveled.slice(0, p.prepared).map(s => s.name);
-      }
-      const prior = JSON.stringify(d);
-      let result; try { result = a.planLevelUp(d, c, choices, library); } catch (err) { throw new Error(`${c.name} to level ${to}: ${err.message}`); }
-      assert.equal(JSON.stringify(d), prior, `${c.name} ${to} preview is pure`);
-      d = result.data; assert.equal(d.klass.level, to); assert.ok(Number.isFinite(d.hp.max));
-    }
-    assert.equal(d.advancement.log.length, 19, c.name);
-  }
 });

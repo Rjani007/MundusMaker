@@ -5,6 +5,7 @@
 import { uid } from './util.js';
 import { xpForCr } from './encounter.js';
 import { api } from './api.js';
+import { SAVE_NAMES, ATTACK_NAMES } from './stattext.js';
 
 // ---------- Markdown / Obsidian ----------
 
@@ -107,8 +108,20 @@ const ALIGN_NAMES = {
 /** Strip 5etools {@tag ...} markup down to readable text. */
 export function clean5eTags(s) {
   return String(s)
+    // the 2024 wording
+    .replace(/\{@atkr ([^}]*)\}/g, (_, kind) => `${ATTACK_NAMES[kind] || ATTACK_NAMES['m,r']} Attack Roll:`)
+    .replace(/\{@hitYourSpellAttack[^}]*\}/g, 'your spell attack modifier')
+    .replace(/\{@actSave (\w+)\}/g, (_, ability) => `${SAVE_NAMES[ability] || ability} Saving Throw:`)
+    .replace(/\{@actSaveFail( \d)?\}/g, (_, nth) => `${nth ? (nth.trim() === '1' ? 'First ' : 'Second ') : ''}Failure:`)
+    .replace(/\{@actSaveFailBy (\d+)\}/g, 'Failure by $1 or More:')
+    .replace(/\{@actSaveSuccessOrFail\}/g, 'Failure or Success:')
+    .replace(/\{@actSaveSuccess\}/g, 'Success:')
+    .replace(/\{@actTrigger\}/g, 'Trigger:')
+    .replace(/\{@actResponse d\}/g, 'Response: ')
+    .replace(/\{@actResponse\}/g, 'Response:')
+    .replace(/\{@hom\}/g, 'Hit or Miss: ')
     .replace(/\{@atk mw,rw\}/g, 'Melee or Ranged Weapon Attack:')
-    .replace(/\{@atk mw\}/g, 'Melee Weapon Attack:')
+    .replace(/\{@atk mw?\}/g, 'Melee Weapon Attack:')
     .replace(/\{@atk rw\}/g, 'Ranged Weapon Attack:')
     .replace(/\{@atk ms\}/g, 'Melee Spell Attack:')
     .replace(/\{@atk rs\}/g, 'Ranged Spell Attack:')
@@ -131,65 +144,129 @@ function joinEntries(entries) {
   const out = [];
   for (const e of entries || []) {
     if (typeof e === 'string') out.push(clean5eTags(e));
-    else if (e?.items) out.push(e.items.map((i) => (typeof i === 'string' ? clean5eTags(i) : i?.name || '')).join('; '));
-    else if (e?.entries) out.push(joinEntries(e.entries));
+    else if (e?.items) out.push(e.items.map((i) => `\n• ${listItem(i)}`).join(''));
+    else if (e?.entries) out.push(`${e.name ? `${clean5eTags(e.name)}. ` : ''}${joinEntries(e.entries)}`);
   }
-  return out.join(' ');
+  return out.join(' ').replace(/ +\n/g, '\n');
+}
+/** One entry of a list: a dragon's breath weapons, a beholder's eye rays. */
+function listItem(i) {
+  if (typeof i === 'string') return clean5eTags(i);
+  const body = joinEntries(i?.entries || (i?.entry ? [i.entry] : []));
+  return [i?.name ? clean5eTags(i.name).replace(/[.:]$/, '') + (body ? '.' : '') : '', body].filter(Boolean).join(' ');
 }
 
+/** "cold; bludgeoning, piercing and slashing from nonmagical attacks" */
 function listish(v) {
   if (!v) return '';
-  if (Array.isArray(v)) return v.map((x) => (typeof x === 'string' ? x : x?.special || Object.keys(x).filter((k) => Array.isArray(x[k])).map((k) => `${x[k].join(', ')} ${x.note || ''}`).join(', '))).join(', ');
-  return String(v);
+  if (!Array.isArray(v)) return clean5eTags(v);
+  const group = (x) => x.special || Object.keys(x).filter((k) => Array.isArray(x[k])).map((k) => {
+    const names = x[k].map((n) => (typeof n === 'string' ? n : group(n)));
+    return `${x.preNote || ''} ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] || ''} ${x.note || ''}`.trim();
+  }).join('; ');
+  const plain = v.filter((x) => typeof x === 'string'), groups = v.filter((x) => x && typeof x === 'object').map(group);
+  return clean5eTags([plain.join(', '), ...groups].filter(Boolean).join('; '));
+}
+
+/** 2024 creatures may add their proficiency bonus to initiative, once or
+ *  twice; null when the data says nothing beyond Dexterity. */
+function monsterInitiative(mon, cr) {
+  const given = typeof mon.initiative === 'number' ? mon.initiative : mon.initiative?.initiative;
+  if (Number.isFinite(given)) return given;
+  const times = Number(mon.initiative?.proficiency) || 0;
+  if (!times) return null;
+  const [top, bottom] = String(cr).split('/').map(Number);
+  const proficiency = Math.max(2, 1 + Math.ceil((bottom ? top / bottom : top || 0) / 4));
+  return Math.floor((Number(mon.dex) || 10) / 2) - 5 + times * proficiency;
+}
+
+const either = (list) => (list.length > 1 ? `${list.slice(0, -1).join(', ')} or ${list.at(-1)}` : String(list[0] ?? ''));
+
+/** "beast", or "" where the book leaves the choice open. */
+export const creatureType = (type) => { const t = typeof type === 'string' ? type : type?.type; return typeof t === 'string' ? t.toLowerCase() : ''; };
+
+/** "humanoid (elf)", "swarm of Tiny beasts", "celestial, fey or fiend" */
+function typeText(type) {
+  const kind = creatureType(type) || (Array.isArray(type?.type?.choose) ? either(type.type.choose) : 'creature');
+  const many = /^(undead|fey)$/.test(kind) ? kind : kind.replace(/y$/, 'ie') + 's', tags = (type?.tags || []).map((t) => (typeof t === 'string' ? t : t.tag)).filter(Boolean);
+  return `${type?.swarmSize ? `swarm of ${SIZE_NAMES[type.swarmSize] || ''} ${many}`.replace(/ {2,}/, ' ') : kind}${tags.length ? ` (${tags.join(', ')})` : ''}`;
+}
+
+/** "lawful evil"; longer lists say which alignments a creature may have. */
+function alignmentText(list) {
+  if (!list?.length) return '';
+  if (typeof list[0] === 'object') return either(list.map((a) => `${alignmentText(a.alignment)}${a.chance ? ` (${a.chance}%)` : ''}`));
+  const has = (a) => list.includes(a);
+  if (list.length === 5) return `any non-${!has('G') ? 'good' : !has('E') ? 'evil' : !has('L') ? 'lawful' : 'chaotic'} alignment`;
+  if (list.length === 4) return `any ${!has('L') && !has('NX') ? 'chaotic' : !has('C') && !has('NX') ? 'lawful' : !has('G') && !has('NY') ? 'evil' : 'good'} alignment`;
+  if (list.length === 3) return 'any neutral alignment';
+  return list.map((a) => ALIGN_NAMES[a] || '').filter(Boolean).join(' ');
+}
+
+/** "17 (natural armor)", "12 (15 with mage armor)", "11 + the spell's level" */
+function acText(ac) {
+  const rows = (Array.isArray(ac) ? ac : [ac]).filter((a) => a != null).map((a, i) => {
+    if (typeof a !== 'object') return String(a);
+    if (a.special) return clean5eTags(a.special);
+    const row = `${a.ac ?? 10}${a.from?.length ? ` (${a.from.map(clean5eTags).join(', ')})` : ''}${a.condition ? ` ${clean5eTags(a.condition)}` : ''}`;
+    return a.braces && i ? `(${row})` : row;
+  });
+  return rows.length ? rows.reduce((all, row) => (row.startsWith('(') ? `${all} ${row}` : `${all}, ${row}`)) : '10';
+}
+
+/** "30 ft., 40 ft. (wolf form only), fly 60 ft. (hover)" */
+export function speedText(speed) {
+  if (speed == null || speed === '') return '30 ft.';
+  if (typeof speed !== 'object') return /^\d+$/.test(speed) ? `${speed} ft.` : String(speed);
+  const one = (kind, v) => {
+    const feet = v === true ? speed.walk?.number ?? speed.walk : typeof v === 'object' ? v?.number : v;
+    if (feet == null || v === false || !Number.isFinite(Number(feet))) return '';
+    let note = clean5eTags((typeof v === 'object' && v.condition) || '');
+    if (kind === 'fly' && speed.canHover && !/hover/.test(note)) note = `${note} (hover)`.trim();
+    return `${kind === 'walk' ? '' : `${kind} `}${feet} ft.${note ? ` ${note}` : ''}`;
+  };
+  const rows = ['walk', 'burrow', 'climb', 'fly', 'swim'].flatMap((kind) => [one(kind, speed[kind]), ...(speed.alternate?.[kind] || []).map((v) => one(kind, v))]);
+  if (speed.choose?.from) rows.push(`${either(speed.choose.from)} ${speed.choose.amount} ft. ${clean5eTags(speed.choose.note || '')}`.trim());
+  return rows.filter(Boolean).join(', ');
 }
 
 /** Convert one 5etools monster entry into a MundusMaker statblock. */
 export function monsterToStat(mon) {
   const size = (mon.size || []).map((s) => SIZE_NAMES[s] || s).join(' or ') || 'Medium';
-  const typeStr = typeof mon.type === 'string' ? mon.type
-    : `${mon.type?.type || 'creature'}${mon.type?.tags?.length ? ` (${mon.type.tags.map((t) => typeof t === 'string' ? t : t.tag).join(', ')})` : ''}`;
-  const align = (mon.alignment || []).map((a) => (typeof a === 'string' ? ALIGN_NAMES[a] || '' : '')).filter(Boolean).join(' ') || 'unaligned';
-
-  const acEntry = Array.isArray(mon.ac) ? mon.ac[0] : mon.ac;
-  const ac = typeof acEntry === 'number' ? String(acEntry)
-    : acEntry ? `${acEntry.ac}${acEntry.from ? ` (${acEntry.from.map(clean5eTags).join(', ')})` : ''}` : '10';
-
   const hp = mon.hp?.special ? String(mon.hp.special)
     : `${mon.hp?.average ?? '?'}${mon.hp?.formula ? ` (${mon.hp.formula})` : ''}`;
 
-  const speed = typeof mon.speed === 'object'
-    ? Object.entries(mon.speed)
-        .filter(([, v]) => v && typeof v !== 'boolean')
-        .map(([k, v]) => `${k === 'walk' ? '' : k + ' '}${typeof v === 'object' ? v.number : v} ft.`)
-        .join(', ')
-    : `${mon.speed || 30} ft.`;
-
   const cr = typeof mon.cr === 'object' ? (mon.cr?.cr || '0') : String(mon.cr ?? '0');
-  const vitals = [];
+  const vitals = [], initiative = monsterInitiative(mon, cr);
+  if (initiative != null) vitals.push({ k: 'Initiative', v: `${initiative < 0 ? '' : '+'}${initiative} (${10 + initiative})` });
   if (mon.save) vitals.push({ k: 'Saving Throws', v: Object.entries(mon.save).map(([k, v]) => `${k.toUpperCase()} ${v}`).join(', ') });
   if (mon.skill) vitals.push({ k: 'Skills', v: Object.entries(mon.skill).filter(([, v]) => typeof v === 'string').map(([k, v]) => `${k[0].toUpperCase()}${k.slice(1)} ${v}`).join(', ') });
   if (mon.vulnerable) vitals.push({ k: 'Damage Vulnerabilities', v: listish(mon.vulnerable) });
   if (mon.resist) vitals.push({ k: 'Damage Resistances', v: listish(mon.resist) });
   if (mon.immune) vitals.push({ k: 'Damage Immunities', v: listish(mon.immune) });
   if (mon.conditionImmune) vitals.push({ k: 'Condition Immunities', v: listish(mon.conditionImmune) });
-  const senses = [...(mon.senses || []), ...(mon.passive ? [`passive Perception ${mon.passive}`] : [])].join(', ');
+  const senses = [...(mon.senses || []).map(clean5eTags), ...(mon.passive ? [`passive Perception ${mon.passive}`] : [])].join(', ');
   if (senses) vitals.push({ k: 'Senses', v: senses });
-  if (mon.languages?.length) vitals.push({ k: 'Languages', v: mon.languages.join(', ') });
-  vitals.push({ k: 'Challenge', v: `${cr} (${xpForCr(cr).toLocaleString()} XP)` });
+  if (mon.languages?.length) vitals.push({ k: 'Languages', v: mon.languages.map((l) => clean5eTags(l).trim()).join(', ') });
+  // a summoned spirit has no rating; a lair can raise the reward
+  const xp = mon.cr?.xp ?? xpForCr(cr), lair = mon.cr?.xpLair;
+  vitals.push({ k: 'Challenge', v: mon.cr == null ? 'None' : `${cr} (${xp.toLocaleString()} XP${lair ? `, or ${lair.toLocaleString()} in its lair` : ''})` });
 
   const section = (list, prefix = '') => (list || []).map((t) => ({
     name: prefix + clean5eTags(t.name || ''),
     text: joinEntries(t.entries),
   }));
 
-  // spellcasting blocks → one trait each, with slot/at-will/daily lists flattened
+  // spellcasting blocks → one line each, with slot/at-will/daily lists flattened;
+  // 2024 creatures say which section it belongs to (displayAs) and which lists
+  // the sentence already names (hidden)
   const ordinals = ['0th', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th'];
-  const spellTraits = (mon.spellcasting || []).map((sc) => {
-    const bits = [];
+  const spells = (where) => (mon.spellcasting || []).filter((sc) => (['action', 'bonus', 'reaction', 'legendary'].includes(sc.displayAs) ? sc.displayAs : 'trait') === where).map((sc) => {
+    const bits = [], show = (key) => !(sc.hidden || []).includes(key);
     if (sc.headerEntries) bits.push(joinEntries(sc.headerEntries));
     const spellList = (arr) => (arr || []).map((s) => clean5eTags(typeof s === 'string' ? s : s?.entry || '')).join(', ');
-    if (sc.will?.length) bits.push(`At will: ${spellList(sc.will)}`);
-    for (const [key, arr] of Object.entries(sc.daily || {})) {
+    if (sc.will?.length && show('will')) bits.push(`At will: ${spellList(sc.will)}`);
+    for (const [key, arr] of Object.entries((show('daily') && sc.daily) || {})) {
       bits.push(`${key.replace(/e$/, '')}/day${key.endsWith('e') ? ' each' : ''}: ${spellList(arr)}`);
     }
     for (const [lvl, obj] of Object.entries(sc.spells || {})) {
@@ -201,17 +278,18 @@ export function monsterToStat(mon) {
 
   return {
     name: mon.name,
-    meta: `${size} ${typeStr}, ${align}`,
-    ac, hp, speed,
+    meta: [`${size} ${typeText(mon.type)}`, alignmentText(mon.alignment)].filter(Boolean).join(', '),
+    ac: acText(mon.ac), hp, speed: speedText(mon.speed),
     str: mon.str ?? 10, dex: mon.dex ?? 10, con: mon.con ?? 10,
     int: mon.int ?? 10, wis: mon.wis ?? 10, cha: mon.cha ?? 10,
     vitals,
-    traits: [...section(mon.trait), ...spellTraits],
+    traits: [...section(mon.trait), ...spells('trait')],
     actions: [
-      ...section(mon.action),
-      ...section(mon.bonus, 'Bonus Action: '),
-      ...section(mon.reaction, 'Reaction: '),
-      ...section(mon.legendary, 'Legendary: '),
+      ...section(mon.action), ...spells('action'),
+      ...['bonus', 'reaction', 'legendary'].flatMap((where) => {
+        const prefix = { bonus: 'Bonus Action: ', reaction: 'Reaction: ', legendary: 'Legendary: ' }[where];
+        return [...section(mon[where], prefix), ...spells(where).map((t) => ({ ...t, name: prefix + t.name }))];
+      }),
     ],
   };
 }
@@ -242,6 +320,7 @@ export function invalidateLibraryCache() { libraryMonstersCache = null; }
 const SCHOOL_NAMES = { A: 'Abjuration', C: 'Conjuration', D: 'Divination', E: 'Enchantment', V: 'Evocation', I: 'Illusion', N: 'Necromancy', T: 'Transmutation' };
 
 /** Normalize a spell — raw 5etools shape OR the bundled srd52 shape — to one display form. */
+const one = (unit) => (unit === 'feet' ? 'foot' : String(unit ?? '').replace(/s$/, ''));
 export function normalizeSpell(s) {
   if (s.castingTime !== undefined || typeof s.school === 'string' && s.school.length > 2) {
     // bundled srd52/spells.json shape — already formatted
@@ -252,8 +331,8 @@ export function normalizeSpell(s) {
   const dur = s.duration?.[0];
   const rangeStr = !r ? '' : r.type === 'point'
     ? (r.distance?.type === 'self' ? 'Self' : r.distance?.type === 'touch' ? 'Touch'
-      : `${r.distance?.amount ?? ''} ${r.distance?.type ?? ''}`.trim())
-    : `Self (${r.distance?.amount ?? ''}-${r.distance?.type ?? ''} ${r.type})`;
+      : `${r.distance?.amount ?? ''} ${r.distance?.amount === 1 ? one(r.distance?.type) : r.distance?.type ?? ''}`.trim())
+    : `Self (${r.distance?.amount ?? ''}-${one(r.distance?.type)} ${r.type})`;
   const durStr = !dur ? '' : dur.type === 'instant' ? 'Instantaneous'
     : dur.type === 'special' ? 'Special'
     : dur.type === 'permanent' ? 'Until dispelled'
@@ -262,7 +341,7 @@ export function normalizeSpell(s) {
     name: s.name,
     level: s.level ?? 0,
     school: SCHOOL_NAMES[s.school] || s.school || '',
-    castingTime: t ? `${t.number} ${t.unit}` : '',
+    castingTime: t ? `${t.number} ${t.unit === 'bonus' ? 'bonus action' : t.unit}${t.number === 1 ? '' : 's'}` : '',
     ritual: !!s.meta?.ritual,
     range: rangeStr,
     components: [s.components?.v && 'V', s.components?.s && 'S',
@@ -281,7 +360,7 @@ function joinEntriesBlocks(entries) {
   const out = [];
   for (const e of entries || []) {
     if (typeof e === 'string') out.push(clean5eTags(e));
-    else if (e?.items) out.push(e.items.map((i) => '• ' + (typeof i === 'string' ? clean5eTags(i) : clean5eTags(i?.name || ''))).join('\n'));
+    else if (e?.items) out.push(e.items.map((i) => `• ${listItem(i)}`).join('\n'));
     else if (e?.entries) out.push((e.name ? `**${clean5eTags(e.name)}.** ` : '') + joinEntriesBlocks(e.entries));
   }
   return out.join('\n\n');
@@ -310,15 +389,18 @@ export function spellToEntity(sp, newEntity) {
   return e;
 }
 
-/** Normalize an item — raw 5etools shape OR the bundled srd52 equipment shape. */
+/** Normalize an item — raw 5etools shape OR a bundled srd52 row, everyday
+ *  (equipment.json, with a category) or magic (magicitems.json, with a kind). */
 export function normalizeItem(it) {
-  if (it.category !== undefined) {
-    // bundled srd52/equipment.json shape
+  if (it.category !== undefined || it.kind !== undefined) {
     return {
-      name: it.name, kind: it.category, rarity: '', attune: '',
+      name: it.name, kind: it.category ?? it.kind, rarity: it.rarity || '', attune: it.attune || '',
       cost: it.cost || '', weight: it.weight || 0,
-      damage: it.damage || '', ac: it.ac, text: '', source: 'SRD 5.2',
-      properties: it.properties || [],
+      damage: it.damage || '', ac: it.ac, text: it.text || '', source: it.source || 'SRD 5.2',
+      properties: it.properties || [], mastery: it.mastery || [],
+      range: it.range || '', versatile: it.versatile || '', strength: it.strength || 0, stealth: !!it.stealth,
+      // a magic item made from an ordinary one: "any melee weapon", +1
+      from: it.from || '', bonus: it.bonus || '',
     };
   }
   const costStr = !it.value ? '' : it.value >= 100 ? `${it.value / 100} gp` : it.value >= 10 ? `${it.value / 10} sp` : `${it.value} cp`;
@@ -339,20 +421,43 @@ export function normalizeItem(it) {
     ac: it.ac,
     text: joinEntriesBlocks(it.entries),
     source: it.source || '',
-    properties: [],
+    properties: (it.property || []).map((p) => String(typeof p === 'string' ? p : p?.uid || '').split('|')[0]).filter(Boolean),
+    mastery: (it.mastery || []).map((m) => String(typeof m === 'string' ? m : m?.uid || '').split('|')[0]).filter(Boolean),
+    range: it.range || '', versatile: it.dmg2 || '', strength: Number(it.strength) || 0, stealth: !!it.stealth,
+    from: '', bonus: it.bonusWeapon || it.bonusAc || '',
   };
 }
+
+// 5etools weapon property codes, as the bundled SRD 5.2 equipment carries them.
+const PROPERTIES = { A: 'Ammunition', AF: 'Ammunition', BF: 'Burst fire', F: 'Finesse', H: 'Heavy', L: 'Light', LD: 'Loading', R: 'Reach', RLD: 'Reload', S: 'Special', T: 'Thrown', '2H': 'Two-handed', V: 'Versatile' };
+
+/** An item's numbers as [label, value] pairs, for the Library, its cards and new entries. */
+export function itemFacts(it) {
+  const props = (it.properties || []).map((p) => String(p).split('|')[0]).map((p) => PROPERTIES[p] || p)
+    .map((p) => (p === 'Versatile' && it.versatile ? `Versatile (${it.versatile})` : it.range && (p === 'Thrown' || p === 'Ammunition') ? `${p} (${it.range} ft.)` : p));
+  return [
+    ['Damage', it.damage],
+    ['Armor Class', it.ac == null || it.ac === '' ? '' : /shield/i.test(it.kind) ? `+${it.ac}` : it.ac],
+    ['Properties', props.join(', ')],
+    ['Mastery', (it.mastery || []).join(', ')],
+    ['Strength', it.strength || ''],
+    ['Stealth', it.stealth ? 'Disadvantage' : ''],
+    ['Weight', it.weight ? `${it.weight} lb.` : ''],
+    ['Cost', it.cost],
+  ].filter(([, value]) => value != null && String(value).trim());
+}
+/** "weapon (any melee weapon)" */
+export const itemKind = (it) => `${it.kind}${it.from ? ` (${it.from})` : ''}`;
 
 /** Build a MundusMaker entity from a normalized item. */
 export function itemToEntity(it, newEntity) {
   const e = newEntity(it.name, 'item');
-  e.fields = { 'Kind': it.kind, 'Rarity': it.rarity };
-  if (it.attune) e.fields['Attunement'] = it.attune;
-  if (it.cost) e.fields['Cost'] = it.cost;
-  if (it.weight) e.fields['Weight'] = `${it.weight} lb.`;
-  if (it.damage) e.fields['Damage'] = it.damage;
-  if (it.ac) e.fields['AC'] = String(it.ac);
-  for (const k of Object.keys(e.fields)) if (!e.fields[k]) delete e.fields[k];
+  const facts = Object.fromEntries(itemFacts(it));
+  e.fields = {
+    'Kind': itemKind(it), 'Rarity': it.rarity, 'Attunement': it.attune, 'Cost': facts.Cost, 'Weight': facts.Weight,
+    'Damage': facts.Damage, 'AC': facts['Armor Class'], 'Properties': facts.Properties, 'Mastery': facts.Mastery,
+  };
+  for (const k of Object.keys(e.fields)) { if (!e.fields[k]) delete e.fields[k]; else e.fields[k] = String(e.fields[k]); }
   e.tags = ['item', it.rarity || null].filter(Boolean).map((t) => t.toLowerCase());
   e.blocks = [{ id: uid(), kind: 'text', text: it.text || '', secret: false }];
   return e;
@@ -416,7 +521,7 @@ const WA_TYPE_MAP = {
   geography: 'location', landmark: 'location', building: 'location',
   organization: 'faction', ethnicity: 'faction', item: 'item', vehicle: 'item',
   species: 'creature', condition: 'note', article: 'note', spell: 'spell',
-  myth: 'note', ritual: 'note', document: 'note', law: 'note',
+  myth: 'note', ritual: 'note', document: 'note', law: 'note', plot: 'quest',
 };
 
 /** Parse a World Anvil export (a JSON array of articles, or {articles: []},
@@ -492,7 +597,7 @@ export function foundryActorToStat(doc) {
     hp: String(attr.hp?.max ?? attr.hp?.value ?? ''),
     speed: attr.movement ? Object.entries(attr.movement)
       .filter(([k, v]) => typeof v === 'number' && v > 0 && k !== 'units')
-      .map(([k, v]) => `${k === 'walk' ? '' : k + ' '}${v} ft.`).join(', ') : '',
+      .map(([k, v]) => `${k === 'walk' ? '' : k + ' '}${v} ft.${k === 'fly' && attr.movement.hover ? ' (hover)' : ''}`).join(', ') : '',
     str: ab.str?.value ?? 10, dex: ab.dex?.value ?? 10, con: ab.con?.value ?? 10,
     int: ab.int?.value ?? 10, wis: ab.wis?.value ?? 10, cha: ab.cha?.value ?? 10,
     vitals, traits, actions,

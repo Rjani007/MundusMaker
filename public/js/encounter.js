@@ -1,6 +1,14 @@
-// Encounter budgeting (D&D 5e DMG rules): CR → XP, party thresholds by level,
-// and the monster-count multiplier. Stored on a block as
-//   { kind: 'encounter', enc: { partySize, partyLevel, rows: [{to?, name?, cr?, count}] } }
+// Encounter budgeting for D&D: CR → XP against what the party can take, by the
+// 2024 rules (an XP budget per character) or the 2014 ones (thresholds and a
+// multiplier for the number of monsters). Stored on a block as
+//   { kind: 'encounter', enc: { rules?, partySize, partyLevel, levels?, rows } }
+// with rows [{ to?, name?, cr?, count, lib? }]. `rules: '2024'` is stamped on
+// new encounters; without it the 2014 arithmetic applies, so encounters saved
+// earlier keep the difficulty they had. `levels` lists each character's level
+// (filled in from the party) and wins over partySize and partyLevel; `lib`
+// ({ name, pack }) names a library creature that has no entry.
+
+import { esc } from './util.js';
 
 export const CR_XP = {
   '0': 10, '1/8': 25, '1/4': 50, '1/2': 100,
@@ -20,9 +28,53 @@ const THRESHOLDS = [
   [2000, 3900, 5900, 8800], [2100, 4200, 6300, 9500], [2400, 4900, 7300, 10900], [2800, 5700, 8500, 12700],
 ];
 
+// 2024: XP budget per character by level: [low, moderate, high] (SRD 5.2.1)
+const BUDGETS = [
+  [50, 75, 100], [100, 150, 200], [150, 225, 400], [250, 375, 500], [500, 750, 1100],
+  [600, 1000, 1400], [750, 1300, 1700], [1000, 1700, 2100], [1300, 2000, 2600], [1600, 2300, 3100],
+  [1900, 2900, 4100], [2200, 3700, 4700], [2600, 4200, 5400], [2900, 4900, 6200], [3300, 5400, 7800],
+  [3800, 6100, 9800], [4500, 7200, 11700], [5000, 8700, 14200], [5500, 10700, 17200], [6400, 13200, 22000],
+];
+
 export function defaultEncounter() {
-  return { partySize: 4, partyLevel: 3, rows: [] };
+  return { rules: '2024', partySize: 4, partyLevel: 3, rows: [] };
 }
+
+const clampLevel = (level) => Math.min(20, Math.max(1, Math.floor(Number(level)) || 1));
+/** Each character's level: the list when there is one, else so many of one level. */
+export function partyLevels(enc) {
+  if (Array.isArray(enc?.levels) && enc.levels.length) return enc.levels.slice(0, 20).map(clampLevel);
+  return Array(Math.min(20, Math.max(1, Math.floor(Number(enc?.partySize)) || 4))).fill(clampLevel(enc?.partyLevel));
+}
+/** "party of 4, level 5" or "party of 4, levels 4 to 6". */
+export function partyLabel(levels) {
+  const low = Math.min(...levels), high = Math.max(...levels);
+  return `party of ${levels.length}, ${low === high ? `level ${low}` : `levels ${low} to ${high}`}`;
+}
+const sumOf = (table, levels) => levels.reduce((sum, level) => table[level - 1].map((xp, i) => xp + (sum[i] || 0)), []);
+
+/** The 2024 budget for a party, and what a fight worth `xp` amounts to. An
+ *  encounter is built by spending a budget without going over it, so the XP
+ *  counts as the first difficulty whose budget covers it. */
+export function budget2024(levels) {
+  const [low, moderate, high] = sumOf(BUDGETS, levels);
+  return { low, moderate, high };
+}
+export function difficulty2024(xp, budget) {
+  if (xp * 2 < budget.low) return 'Trivial';
+  return xp <= budget.low ? 'Low' : xp <= budget.moderate ? 'Moderate' : xp <= budget.high ? 'High' : 'Beyond high';
+}
+
+/** Things the 2024 rules warn about, in short words: [text]. */
+export function encounterCautions(rows, levels) {
+  const out = [], total = rows.reduce((s, r) => s + r.count, 0), lowest = Math.min(...levels);
+  if (total > levels.length * 2) out.push(`More than two creatures per character. ${lowest <= 2 ? 'At this level they' : 'They'} can overwhelm a party: pick ones with few hit points.`);
+  const strong = rows.filter((r) => crNumber(r.cr) > Math.max(...levels)).map((r) => r.displayName);
+  if (strong.length) out.push(`${strong.join(', ')}: a challenge rating above the party’s level. One turn can take a character down.`);
+  if (new Set(rows.map((r) => r.displayName)).size > 3) out.push('Many different creatures to run at once. Two or three kinds are easier.');
+  return out;
+}
+const crNumber = (cr) => { const m = /^(\d+)(?:\/(\d+))?$/.exec(String(cr ?? '').trim()); return m ? Number(m[1]) / Number(m[2] || 1) : 0; };
 
 function countMultiplier(n) {
   if (n <= 1) return 1;
@@ -49,8 +101,9 @@ export function xpForCr(cr) {
  * Compute totals + difficulty. `resolveEntity(id)` returns an entity or null,
  * so imported monsters, hand-built NPCs, and manual rows all work.
  */
+const untyped = (row) => !row.to && !row.lib && !String(row.name ?? '').trim() && !String(row.cr ?? '').trim();
 export function computeEncounter(enc, resolveEntity) {
-  const rows = (enc.rows || []).map((row) => {
+  const rows = (enc.rows || []).filter((row) => !untyped(row)).map((row) => {
     const ent = row.to ? resolveEntity(row.to) : null;
     const stat = ent?.blocks?.find((b) => b.kind === 'statblock')?.stat;
     const cr = row.cr || crFromStat(stat) || '0';
@@ -66,13 +119,18 @@ export function computeEncounter(enc, resolveEntity) {
   });
   const totalCount = rows.reduce((s, r) => s + r.count, 0);
   const totalXp = rows.reduce((s, r) => s + r.xpEach * r.count, 0);
+  const levels = partyLevels(enc);
+  const about = { rows, totalCount, totalXp, levels, partyText: partyLabel(levels) };
+
+  if (enc.rules === '2024') {
+    const party = budget2024(levels);
+    return { ...about, rules: '2024', multiplier: 1, adjustedXp: totalXp, party, difficulty: difficulty2024(totalXp, party) };
+  }
+
   const multiplier = countMultiplier(totalCount);
   const adjustedXp = Math.round(totalXp * multiplier);
-
-  const size = Math.max(1, Number(enc.partySize) || 4);
-  const level = Math.min(20, Math.max(1, Number(enc.partyLevel) || 1));
-  const t = THRESHOLDS[level - 1];
-  const party = { easy: t[0] * size, medium: t[1] * size, hard: t[2] * size, deadly: t[3] * size };
+  const [easy, medium, hard, deadly] = sumOf(THRESHOLDS, levels);
+  const party = { easy, medium, hard, deadly };
 
   let difficulty = 'Trivial';
   if (adjustedXp >= party.deadly * 1.5) difficulty = 'Beyond deadly';
@@ -81,10 +139,47 @@ export function computeEncounter(enc, resolveEntity) {
   else if (adjustedXp >= party.medium) difficulty = 'Medium';
   else if (adjustedXp >= party.easy) difficulty = 'Easy';
 
-  return { rows, totalCount, totalXp, multiplier, adjustedXp, party, difficulty };
+  return { ...about, rules: '2014', multiplier, adjustedXp, party, difficulty };
+}
+
+const n = (value) => value.toLocaleString('en');
+/** The arithmetic in one line, the same in the app, the PDF and the wiki. */
+export function encounterMath(c) {
+  return c.rules === '2024'
+    ? `${n(c.totalXp)} XP · ${c.partyText} · budget: low ${n(c.party.low)}, moderate ${n(c.party.moderate)}, high ${n(c.party.high)}`
+    : `${n(c.totalXp)} XP raw · ×${c.multiplier} = ${n(c.adjustedXp)} adjusted · ${c.partyText} (deadly from ${n(c.party.deadly)})`;
+}
+
+/**
+ * The block as the page shows it. `resolve(id)` applies the reader's view: a
+ * revealed encounter must not surface a GM-only creature's name, or the CR on
+ * its secret statblock, in player preview. The GM also gets the cautions.
+ */
+export function encounterHtml(enc, resolve, { gm = false } = {}) {
+  const c = computeEncounter(enc || defaultEncounter(), resolve), xp = (value) => value.toLocaleString();
+  const rows = c.rows.map((r) => `<tr>
+      <td style="width:44px">${esc(r.count)}×</td>
+      <td>${r.entity ? `<a href="#/e/${esc(encodeURIComponent(r.entity.id))}">${esc(r.displayName)}</a>` : esc(r.displayName)}</td>
+      <td style="width:70px" class="muted">CR ${esc(r.cr)}</td>
+      <td style="width:90px;text-align:right">${xp(r.xpEach * r.count)} XP</td>
+    </tr>`).join('');
+  const party = c.party, levels = c.rules === '2024'
+    ? `budget: low ${xp(party.low)} · moderate ${xp(party.moderate)} · high ${xp(party.high)}`
+    : `easy ${xp(party.easy)} · medium ${xp(party.medium)} · hard ${xp(party.hard)} · deadly ${xp(party.deadly)}`;
+  return `<div class="encounter">
+      <div class="enc-title">💀 Encounter <span class="enc-chip" style="background:${DIFFICULTY_COLORS[c.difficulty]}">${c.difficulty}</span>${gm && c.rows.length ? '<span class="enc-run small"><button type="button" class="ghost small" data-test-encounter title="Plays this fight a thousand times against a template party">🎲 Test this fight</button> <a href="#/encounter" data-run-encounter>Run it in the tracker →</a></span>' : ''}</div>
+      ${c.rows.length ? `<table>${rows}</table>` : '<div class="muted small">Click to add monsters.</div>'}
+      <div class="enc-summary">
+        <span><b>${xp(c.totalXp)}</b> XP${c.rules === '2024' ? '' : ` (×${c.multiplier} = <b>${xp(c.adjustedXp)}</b> adjusted)`}</span>
+        <span>${esc(c.partyText)}</span>
+        <span>${levels}</span>
+      </div>
+      ${gm ? encounterCautions(c.rows, c.levels).map((text) => `<div class="muted small enc-caution">${esc(text)}</div>`).join('') : ''}
+    </div>`;
 }
 
 export const DIFFICULTY_COLORS = {
   'Trivial': '#8a8f98', 'Easy': '#5db87e', 'Medium': '#d4a72c',
   'Hard': '#e0724a', 'Deadly': '#d4626a', 'Beyond deadly': '#b048c8',
+  'Low': '#5db87e', 'Moderate': '#d4a72c', 'High': '#d4626a', 'Beyond high': '#b048c8',
 };

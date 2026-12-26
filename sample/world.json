@@ -15,6 +15,7 @@
     "item": { "label": "Item", "plural": "Items", "color": "#d4a72c", "fields": ["Kind", "Owner", "Rarity"] },
     "event": { "label": "Event", "plural": "Events", "color": "#c95d8f", "fields": ["Outcome"] },
     "creature": { "label": "Creature", "plural": "Creatures", "color": "#5aa7c9", "fields": ["Habitat", "Threat"] },
+    "quest": { "label": "Quest", "plural": "Quests", "color": "#8fb33f", "fields": ["Status", "Given by", "Where", "Reward"] },
     "spell": { "label": "Spell", "plural": "Spells", "color": "#9b59d0", "fields": ["Level", "School", "Casting time", "Range", "Duration", "Classes"] },
     "handout": { "label": "Handout", "plural": "Handouts", "color": "#bbaa78", "fields": ["Kind", "Found at"] },
     "session": { "label": "Session", "plural": "Sessions", "color": "#4ab8a8", "fields": ["Played on", "Players"] },

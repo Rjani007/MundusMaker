@@ -8,7 +8,7 @@
 import { el, uid, toast, slugify } from '../util.js';
 import { state, types, newEntity, saveEntity, findByName, refreshWorlds, requireSaved } from '../state.js';
 import {
-  parseFrontmatter, mdToBlocks, parseCsv, monsterToStat, loadBundledBestiary,
+  parseFrontmatter, mdToBlocks, parseCsv, monsterToStat, creatureType, loadBundledBestiary,
   parseWorldAnvil, htmlToBlocks, parseFoundryText, foundryJournalToBlocks, foundryActorToStat,
 } from '../importers.js';
 import { crFromStat } from '../encounter.js';
@@ -685,7 +685,7 @@ function bestiaryCard() {
       try {
         const stat = monsterToStat(mon);
         const e = newEntity(mon.name, beTypeSel.value);
-        e.tags = [String(typeof mon.type === 'string' ? mon.type : mon.type?.type || '').toLowerCase(), `cr-${crFromStat(stat) || '0'}`].filter(Boolean);
+        e.tags = [creatureType(mon.type), `cr-${crFromStat(stat) || '0'}`].filter(Boolean);
         e.blocks = [{ id: uid(), kind: 'statblock', text: '', secret: false, stat }];
         await saveEntity(e);
         imported++;

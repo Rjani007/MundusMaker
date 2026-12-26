@@ -14,6 +14,8 @@
 
 import { ABILITIES, ABILITY_NAMES, SKILLS, mod, fmtMod, profBonus, passivePerception, skillBonus } from './dndrules.js';
 import { spellList, shortTime, V5_ATTRS, V5_SKILLS } from './familiar.js';
+import { flowText, layoutText, parseDA } from './pdfform.js';
+import { backstoryText } from './cocrules.js';
 
 const str = (v) => (v == null ? '' : String(v));
 const num = (v, d = 0) => (v === '' || v == null || !Number.isFinite(Number(v)) ? d : Number(v));
@@ -165,7 +167,7 @@ function cocValues(d, name) {
   const ch = d.characteristics || {};
   let g = 'Investigator';
   for (const [k, label, v] of [['name', 'Name', name], ['player', 'Player', d.player], ['occupation', 'Occupation', d.occupation?.name], ['age', 'Age', d.age],
-    ['sex', 'Sex / pronouns', d.sex], ['residence', 'Residence', d.residence], ['birthplace', 'Birthplace', d.birthplace]]) put(k, label, v, g);
+    ['sex', 'Sex / pronouns', d.sex], ['residence', 'Residence', d.residence], ['birthplace', 'Birthplace', d.birthplace], ['ownLanguage', 'Own language', d.ownLanguage]]) put(k, label, v, g);
   g = 'Characteristics';
   for (const k of ['STR', 'CON', 'SIZ', 'DEX', 'APP', 'INT', 'POW', 'EDU']) {
     const v = num(ch[k]);
@@ -197,9 +199,8 @@ function cocValues(d, name) {
     for (const [k, label] of [['damage', 'damage'], ['range', 'range'], ['attacks', 'attacks'], ['ammo', 'ammo'], ['malf', 'malfunction']]) put(`weapon.${i + 1}.${k}`, `Weapon ${i + 1} ${label}`, w?.[k] ?? '', g);
   }
   g = 'Backstory';
-  const b = d.backstory || {};
   for (const [k, label] of [['description', 'Personal description'], ['ideology', 'Ideology / beliefs'], ['significantPeople', 'Significant people'], ['meaningfulLocations', 'Meaningful locations'],
-    ['treasuredPossessions', 'Treasured possessions'], ['traits', 'Traits'], ['injuries', 'Injuries & scars'], ['phobias', 'Phobias & manias'], ['tomes', 'Arcane tomes, spells & artifacts'], ['encounters', 'Encounters with strange entities'], ['story', 'My story']]) put(`back.${k}`, label, b[k], g);
+    ['treasuredPossessions', 'Treasured possessions'], ['traits', 'Traits'], ['injuries', 'Injuries & scars'], ['phobias', 'Phobias & manias'], ['tomes', 'Arcane tomes, spells & artifacts'], ['encounters', 'Encounters with strange entities'], ['story', 'My story']]) put(`back.${k}`, label, backstoryText(d, k), g);
   g = 'Possessions';
   const gear = (d.gear || []).map((x) => (typeof x === 'string' ? x : x?.name)).filter(Boolean);
   put('gear', 'Gear & possessions', gear.join('\n'), g);
@@ -298,8 +299,13 @@ function vtmOfficial() {
   return f;
 }
 
+// Both Chaosium sheets print writing lines through their text boxes, 14.07 pt
+// apart, the first one a line needs 16.4 pt below the top of the box.
+const COC_RULE = { gap: 14.07, first: 16.4 };
+
 // Call of Cthulhu sheets: fixed skill fields plus slots for specialisms and
 // anything else. A slot is [name field, value field, half, fifth, tick box].
+// `flows` lists text boxes that continue each other.
 function cocChaosium1920s() {
   const f = { investigator_name: 'name', investigator_occupation: 'occupation', investigator_age: 'age', investigator_gender: 'sex', investigator_residence: 'residence', investigator_birthplace: 'birthplace',
     attribute_hit_point_max: 'hp.max', attribute_hit_point_current: 'hp.current', attribute_magic_points_max: 'mp.max', attribute_magic_points_current: 'mp.current',
@@ -309,7 +315,7 @@ function cocChaosium1920s() {
     attribute_move: 'move', attribute_build: 'build', attribute_damage_bonus: 'db', skill_dodge: 'dodge', skill_dodge_half: 'dodge.half', skill_dodge_fifth: 'dodge.fifth',
     background_personal_description: 'back.description', background_traits: 'back.traits', background_ideology_beliefs: 'back.ideology', background_injuries: 'back.injuries',
     background_significant_people: 'back.significantPeople', background_phobias_manias: 'back.phobias', background_meaningful_locations: 'back.meaningfulLocations',
-    background_tomes_spells: 'back.tomes', background_possessions: 'back.treasuredPossessions', background_encounters_with_strange_entities: 'back.encounters', background_my_story_1: 'back.story',
+    background_tomes_spells: 'back.tomes', background_possessions: 'back.treasuredPossessions', background_encounters_with_strange_entities: 'back.encounters', background_my_story_1: 'back.story', skill_language_own_name: 'ownLanguage',
     resources_gear_posessions_1: 'gear.a', resources_gear_posessions_2: 'gear.b', resources_spending_level: 'spending', resources_cash: 'cash', resources_assets: 'assets' };
   for (const k of ['STR', 'CON', 'DEX', 'INT', 'SIZ', 'POW', 'APP', 'EDU']) { const l = k.toLowerCase(); f[`characteristic_${l}`] = `char.${k}`; f[`characteristic_${l}_half`] = `char.${k}.half`; f[`characteristic_${l}_fifth`] = `char.${k}.fifth`; }
   for (let i = 1; i <= 6; i++) { f[`associates_character_${i}_name`] = `fellow.${i}.char`; f[`associates_player_${i}_name`] = `fellow.${i}.player`; }
@@ -338,7 +344,7 @@ function cocChaosium1920s() {
     Pilot: [slot('skill_pilot')], Survival: [slot('skill_survival')],
     other: [1, 2, 3, 4].map((i) => slot(`skill_custom_${i}`)),
   };
-  return { fields: f, slots };
+  return { fields: f, slots, rule: COC_RULE, flows: [['background_my_story_1', 'background_my_story_2']] };
 }
 
 function cocChaosiumModern() {
@@ -349,7 +355,7 @@ function cocChaosiumModern() {
     MOV: 'move', Build: 'build', DamageBonus: 'db', Dodge_Copy: 'dodge', Dodge_Copy_half: 'dodge.half', Dodge_Copy_fifth: 'dodge.fifth',
     Weapon_Regular0: 'unarmed', Weapon_Hard0: 'unarmed.half', Weapon_Extreme0: 'unarmed.fifth',
     PersonalDescription: 'back.description', Traits: 'back.traits', 'Ideology/Beliefs': 'back.ideology', 'Significant People': 'back.significantPeople', Locations: 'back.meaningfulLocations',
-    Possessions: 'back.treasuredPossessions', Injuries: 'back.injuries', 'Phobias/Manias': 'back.phobias', 'Tomes/Spells': 'back.tomes', Encounters: 'back.encounters', MyStory: 'back.story',
+    Possessions: 'back.treasuredPossessions', Injuries: 'back.injuries', 'Phobias/Manias': 'back.phobias', 'Tomes/Spells': 'back.tomes', Encounters: 'back.encounters', MyStory: 'back.story', SkillDef_OwnLanguage: 'ownLanguage',
     'Gear/Possessions': 'gear.a', 'Gear/Possessions1': 'gear.b', SpendingLevel: 'spending', Cash: 'cash', Assets1: 'assets', ExtraText: 'notes' };
   for (const k of ['STR', 'CON', 'DEX', 'INT', 'SIZ', 'POW', 'APP', 'EDU']) { f[k] = `char.${k}`; f[`${k}_half`] = `char.${k}.half`; f[`${k}_fifth`] = `char.${k}.fifth`; }
   for (let i = 1; i <= 6; i++) { f[`Character_Name${i}`] = `fellow.${i}.char`; f[`Character_Player${i}`] = `fellow.${i}.player`; }
@@ -376,7 +382,7 @@ function cocChaosiumModern() {
     Language: [slot('OtherLanguage'), slot('OtherLanguage1'), slot('OtherLanguage2')], Science: [slot('Science'), slot('Science1'), slot('Science2')],
     Pilot: [slot('Pilot')], Survival: [slot('Survival')], other: [slot('Custom1'), slot('Custom2'), slot('Custom3')],
   };
-  return { fields: f, slots };
+  return { fields: f, slots, rule: COC_RULE, flows: [['MyStory', 'MyStory1'], ['ExtraText', 'ExtraText1']] };
 }
 
 /**
@@ -475,8 +481,9 @@ function cocSlotValues(template, data, values) {
     if (group && groups[group]) groups[group].push(generic ? { ...s, name: group } : s);
     else groups.other.push(s);
   }
-  const put = (slot, s, label) => {
-    const [nameF, valueF, halfF, fifthF, checkF] = slot, v = num(s.value);
+  const put = (slot, s, name) => {
+    // the sheet prints the group's name itself, so a row without a specialism stays unlabelled
+    const [nameF, valueF, halfF, fifthF, checkF] = slot, v = num(s.value), label = /^other$/i.test(name) ? '' : name;
     out[nameF] = label; out[valueF] = v; out[halfF] = Math.floor(v / 2); out[fifthF] = Math.floor(v / 5); if (checkF) out[checkF] = !!s.improve;
   };
   const overflow = [];
@@ -494,13 +501,16 @@ function cocSlotValues(template, data, values) {
  * What filling `form` would write: one row per field with the value key that
  * feeds it (built-in map, then the GM's own choices, then name matching) and
  * the value. `choices` maps field name -> value key, or '' to leave it blank.
+ * `layout` goes to fillForm with `fill`; `tight` names long texts that lose
+ * their end even at the smallest readable size.
  */
 export function planFill(system, data, name, form, choices = {}) {
   const values = sheetValues(system, data, name);
   const template = recognize(system, form);
   const slotValues = template ? cocSlotValues(template, data || {}, values) : {};
   const rows = [];
-  const fill = {};
+  const fill = {}, layout = {};
+  const byName = new Map(form.fields.map((f) => [f.name, f])), own = (n) => Object.prototype.hasOwnProperty.call(choices, n);
   for (const field of form.fields) {
     if (field.type === 'signature' || field.type === 'unknown') continue;
     if (field.type === 'pushbutton' && !(template && template.fields[field.name])) continue;
@@ -525,5 +535,29 @@ export function planFill(system, data, name, form, choices = {}) {
     }
     rows.push({ field: field.name, type: field.type, page: field.widgets[0]?.page ?? -1, key: key || '', atLeast: Array.isArray(entry) ? entry[1] : null, label: key ? values.get(key)?.label || key : '', value: fill[field.name], source });
   }
-  return { template, values, rows, fill };
+
+  // long text: carry it on into the next box, or note what does not fit
+  const rowOf = new Map(rows.map((r) => [r.field, r])), rule = template?.rule || null, tight = [];
+  const box = (f) => { const r = f?.widgets[0]?.rect; return r && f.multiline ? { w: r[2] - r[0], h: r[3] - r[1] } : null; };
+  const flowed = new Set();
+  for (const names of template?.flows || []) {
+    const fields = names.map((n) => byName.get(n)), text = fill[names[0]];
+    if (!text || fields.some((f) => !box(f)) || names.slice(1).some((n) => own(n) || fill[n])) continue;
+    const { parts, size, fits } = flowText(text, fields.map(box), { size: parseDA(fields[0].da).size, rule });
+    names.forEach((n, i) => {
+      flowed.add(n);
+      layout[n] = { rule, size };
+      if (parts[i]) fill[n] = parts[i]; else if (i) return;
+      const row = rowOf.get(n);
+      if (row) Object.assign(row, { value: fill[n] }, i ? { key: rowOf.get(names[0]).key, label: `${rowOf.get(names[0]).label}, continued`, source: 'built-in' } : {});
+    });
+    if (!fits) tight.push(rowOf.get(names[0]).label);
+  }
+  for (const r of rows) {
+    const f = byName.get(r.field), b = box(f);
+    if (!b || !r.value || flowed.has(r.field)) continue;
+    if (rule) layout[r.field] = { rule };
+    if (!layoutText(r.value, b.w, b.h, { size: parseDA(f.da).size, rule }).fits) tight.push(r.label || r.field);
+  }
+  return { template, values, rows, fill, layout, tight };
 }

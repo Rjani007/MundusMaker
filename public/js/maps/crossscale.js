@@ -13,6 +13,7 @@
 // edits survive renames; user-added sites key as `custom:<id>`.
 
 import { clamp, makeRng } from '../util.js';
+import { townEraOf, TOWN_ERAS } from '../period.js';
 
 export function siteKey(kind, index, name) {
   return `${kind}:${index}:${encodeURIComponent(String(name || '').trim().toLowerCase())}`;
@@ -77,6 +78,29 @@ export function settlementSites(map, model, size) {
   return [];
 }
 
+/** Places on a region or town map that can open a map of their own (a dungeon,
+ *  a building, an outdoor place): landmarks, and a town's named buildings.
+ *  `what` is the landmark's kind, or an older town's generated name for it. */
+export function landmarkSites(map, model) {
+  if (map?.kind === 'region') {
+    return (model?.landmarks || []).map((l, i) => ({
+      key: l.key || siteKey('landmark', i, l.name), name: String(l.name || 'Landmark'), x: l.x, y: l.y, kind: 'landmark', what: l.kind, custom: !!l.custom,
+    }));
+  }
+  if (map?.kind === 'town') {
+    return (model?.buildings || []).filter((b) => b.landmark).map((b, i) => ({
+      key: siteKey('landmark', i, b.landmark), name: b.label || b.landmark, generated: b.landmark, x: b.x, y: b.y, box: { w: b.w, h: b.h, rot: b.rot || 0 },
+      kind: 'landmark', what: b.landmarkKind || b.landmark, place: i,
+    }));
+  }
+  return [];
+}
+
+/** Named woods, waters and ranges on a region map: they can be renamed or
+ *  left off the map, but have no map of their own. */
+export const featureSites = (map, model) => (map?.kind === 'region' ? model?.features || [] : [])
+  .map((f) => ({ key: f.key, name: f.name, x: f.x, y: f.y, kind: 'feature', what: f.kind, custom: false }));
+
 /** Regions on a world map (atlas nations + user-added seats), canvas coords.
  *  `x/y` is the draggable seat; `labelX/labelY` is where the big name draws. */
 export function regionSites(map, model, size) {
@@ -120,6 +144,13 @@ export function settlementLinkId(map, site) {
 }
 
 function writeSiteName(map, key, newName) {
+  // a town keeps its places' names by generated order (map.placeNames)
+  const place = map.kind === 'town' && /^landmark:(\d+):/.exec(key)?.[1];
+  if (place) {
+    if ((map.placeNames?.[place] || '') === newName) return false;
+    (map.placeNames ??= {})[place] = newName;
+    return true;
+  }
   if (key.startsWith('custom:')) {
     const s = (map.sites || []).find((o) => customKey(o) === key);
     if (s && s.name !== newName) { s.name = newName; return true; }
@@ -128,6 +159,34 @@ function writeSiteName(map, key, newName) {
   if ((map.siteEdits?.[key]?.name || '') === newName) return false;
   (map.siteEdits ??= {})[key] = { ...(map.siteEdits?.[key] || {}), name: newName };
   return true;
+}
+
+/**
+ * A town laid out again keeps what the GM gave its places: names, opened maps
+ * and key notes follow each landmark, and street names each street, to where
+ * it stands now. `was` and `now` are the models before and after; `map` is
+ * the new map and is changed. Returns how many had nowhere to go: such a name
+ * is dropped, while a link or note keeps its old record, ready for relinking.
+ */
+export function keepTownPlaces(map, was, now) {
+  const nth = (list) => { const seen = {}; return list.map((what) => `${what}#${(seen[what] = (seen[what] || 0) + 1)}`); };
+  const before = landmarkSites(map, was), after = landmarkSites(map, now), lost = { names: 0, links: 0 };
+  const from = nth(before.map((s) => s.what)), to = nth(after.map((s) => s.what));
+  const follow = (names, a, b) => Object.fromEntries(Object.entries(names).flatMap(([i, name]) => {
+    const j = a[i] === undefined ? -1 : b.indexOf(a[i]);
+    if (j < 0 && String(name || '').trim()) lost.names++;
+    return j < 0 ? [] : [[j, name]];
+  }));
+  if (map.placeNames) map.placeNames = follow(map.placeNames, from, to);
+  if (map.streetNames) map.streetNames = follow(map.streetNames, nth(was.streets || []), nth(now.streets || []));
+  const moved = new Map(before.map((s, i) => [s.key, after[to.indexOf(from[i])]?.key]));
+  for (const store of ['scaleLinks', 'keys']) {
+    if (!map[store]) continue;
+    const rows = Object.entries(map[store]), stay = rows.filter(([key]) => !moved.get(key));
+    lost.links += stay.filter(([key]) => moved.has(key)).length;
+    map[store] = Object.fromEntries([...stay, ...rows.filter(([key]) => moved.get(key)).map(([key, value]) => [moved.get(key), value])]);
+  }
+  return lost;
 }
 
 /**
@@ -199,13 +258,14 @@ export function townSeedForSettlement(map, site) {
  */
 /**
  * The era of a town opened from this map (1.9): the map's own "Towns opened
- * here" choice when it has one, otherwise the world's default from the Maps
- * page. Historical when neither says modern.
+ * here" choice when it has one, then the map's own period, otherwise the
+ * world's default from the Maps page. Historical when none says otherwise. A
+ * region of "1920s to today" takes the decade from the world.
  */
-export function drilledTownEra(parentMap, world) {
-  const own = parentMap?.params?.townEra;
-  if (own === 'modern' || own === 'historical') return own;
-  return world?.townEra === 'modern' ? 'modern' : 'historical';
+export function drilledTownEra(parentMap, world, period) {
+  const own = parentMap?.params?.townEra, around = townEraOf(world, period);
+  if (TOWN_ERAS.includes(own)) return own;
+  return parentMap?.params?.era === 'modern' && around === 'historical' ? 'modern' : around;
 }
 
 export function townParamsForSettlement(map, model, site, ctx = {}) {
@@ -586,7 +646,8 @@ export function regionParamsForSite(model, site, carve) {
   const out = { title: String(site?.name || '').trim() };
   // matches the world sea-level slider's full range — a high-sea world must
   // not drill into a region whose water sits lower than the carve encodes
-  if (carve) out.water = clamp(carve.water, 0.2, 0.64);
+  // and the lay of its land is the world's, not one of its own (countryside.js)
+  if (carve) { out.water = clamp(carve.water, 0.2, 0.64); out.lay = 'world'; }
   const { height, moisture, gw, gh } = model || {};
   if (height && gw) {
     const wl = model.water ?? 0.5;

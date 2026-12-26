@@ -9,7 +9,7 @@
 //   the site works from file:// with networking off. No web fonts, no CDNs.
 // - Links to entries the wiki leaves out render as plain text, like the app.
 
-import { renderMarkdown, renderInline, esc, unesc } from '../markdown.js';
+import { renderMarkdown, renderInline, renderHeading, esc, unesc } from '../markdown.js';
 
 const pad = (n, w) => String(n).padStart(w, '0');
 const mod = (n) => { const m = Math.floor((Number(n) || 10) / 2) - 5; return (m >= 0 ? '+' : '') + m; };
@@ -40,6 +40,7 @@ export function buildWikiSite(proj, { images = new Map(), exportedAt = new Date(
   };
   const md = (text) => renderMarkdown(text, hooks);
   const inline = (text) => renderInline(text, hooks);
+  const heading = (text) => renderHeading(text, hooks);
   const entryLink = (ref) => `<a href="${pageOf.get(ref)}">${esc(entry(ref).name)}</a>`;
   const hasMaps = proj.order.some((ref) => entry(ref).map);
   const hasHandouts = proj.order.some((ref) => entry(ref).handout);
@@ -115,7 +116,7 @@ ${rows}
     if (portrait) parts.push(`<img class="portrait" src="${portrait.file}" alt="" width="${portrait.width}" height="${portrait.height}">`);
     parts.push(`<h1>${esc(e.name)}</h1>`, `<div class="meta">${meta.join(' ')}</div>`);
     if (e.facts.length) parts.push(`<dl class="facts">${e.facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${inline(v)}</dd>`).join('')}</dl>`);
-    for (const b of e.blocks) parts.push(blockHtml(b, md));
+    for (const b of e.blocks) parts.push(blockHtml(b, { md, inline, heading }));
     if (e.relations.length) {
       parts.push(`<h2>Relations</h2><ul class="rels">${e.relations.map((r) => `<li><span class="rel">${esc(r.label)}</span> ${entryLink(r.ref)}</li>`).join('')}</ul>`);
     }
@@ -183,13 +184,13 @@ ${rows}
   return files;
 }
 
-function blockHtml(b, md) {
-  if (b.kind === 'heading') return `<h2>${md(b.text).replace(/^<p>|<\/p>$/g, '')}</h2>`;
+function blockHtml(b, { md, inline, heading }) {
+  if (b.kind === 'heading') return `<h2>${heading(b.text)}</h2>`;
   if (b.kind === 'quote') return `<blockquote class="quote">${md(b.text)}</blockquote>`;
   if (b.kind === 'text') return `<div class="text">${md(b.text)}</div>`;
   if (b.kind === 'statblock') {
     const s = b.stat;
-    const rows = (list) => list.map((t) => `<p><b>${esc(t.name)}${t.name ? '.' : ''}</b> ${esc(t.text)}</p>`).join('');
+    const rows = (list) => list.map((t) => `<p><b>${esc(t.name)}${t.name ? '.' : ''}</b> ${esc(t.text).replace(/\n/g, '<br>')}</p>`).join('');
     return `<div class="statblock"><div class="sb-name">${esc(s.name)}</div>${s.meta ? `<div class="sb-meta">${esc(s.meta)}</div>` : ''}
 <div class="sb-line"><b>Armor Class</b> ${esc(s.ac)}</div><div class="sb-line"><b>Hit Points</b> ${esc(s.hp)}</div><div class="sb-line"><b>Speed</b> ${esc(s.speed)}</div>
 <div class="sb-abilities">${s.abilities.map(([k, v]) => `<div><b>${k.toUpperCase()}</b><br>${esc(v)} (${mod(v)})</div>`).join('')}</div>
@@ -198,10 +199,10 @@ ${rows(s.traits)}${s.actions.length ? `<div class="sb-section">Actions</div>${ro
   }
   if (b.kind === 'encounter') {
     return `<div class="encounter"><div class="enc-head">Encounter · ${esc(b.difficulty)}</div><ul>${b.rows.map((r) => `<li>${esc(r.count)} × ${esc(r.name)} · CR ${esc(r.cr)} · ${esc(r.xp.toLocaleString('en'))} XP</li>`).join('')}</ul>
-<div class="muted small">${esc(b.totalXp.toLocaleString('en'))} XP raw · ×${esc(b.multiplier)} = ${esc(b.adjustedXp.toLocaleString('en'))} adjusted · party of ${esc(b.partySize)}, level ${esc(b.partyLevel)}</div></div>`;
+<div class="muted small">${esc(b.math)}</div></div>`;
   }
   if (b.kind === 'table') {
-    return `<table class="rtable"><caption>${esc(b.title)}</caption><thead><tr><th>Weight</th><th>Result</th></tr></thead><tbody>${b.rows.map((r) => `<tr><td>${esc(r.weight)}</td><td>${esc(r.text)}</td></tr>`).join('')}</tbody></table>`;
+    return `<table class="rtable"><caption>${esc(b.title)}</caption><thead><tr><th>Weight</th><th>Result</th></tr></thead><tbody>${b.rows.map((r) => `<tr><td>${esc(r.weight)}</td><td>${inline(r.text)}</td></tr>`).join('')}</tbody></table>`;
   }
   if (b.kind === 'sheet') {
     if (!b.lines.length) return '';
@@ -211,9 +212,9 @@ ${rows(s.traits)}${s.actions.length ? `<div class="sb-section">Actions</div>${ro
 }
 
 function mapHtml(e, images, entryLink) {
-  const levels = e.map.levels.map((key) => images.get(key)?.[0]).filter(Boolean);
+  const levels = e.map.levels.map((key, i) => ({ img: images.get(key)?.[0], name: esc(e.map.levelNames?.[i] || `Level ${i + 1}`) })).filter(({ img }) => img);
   if (!levels.length) return '';
-  const imgs = levels.map((img, i) => `<figure><a href="${img.file}"><img src="${img.file}" alt="Map of ${esc(e.name)}${levels.length > 1 ? `, level ${i + 1}` : ''}" width="${img.width}" height="${img.height}" loading="lazy"></a>${levels.length > 1 ? `<figcaption>Level ${i + 1}</figcaption>` : ''}</figure>`).join('');
+  const imgs = levels.map(({ img, name }) => `<figure><a href="${img.file}"><img src="${img.file}" alt="Map of ${esc(e.name)}${levels.length > 1 ? `, ${name.toLowerCase()}` : ''}" width="${img.width}" height="${img.height}" loading="lazy"></a>${levels.length > 1 ? `<figcaption>${name}</figcaption>` : ''}</figure>`).join('');
   const keyRow = (k) => {
     if (k.ref && k.linkedName === k.label) return entryLink(k.ref);
     const linked = k.ref ? entryLink(k.ref) : esc(k.linkedName);

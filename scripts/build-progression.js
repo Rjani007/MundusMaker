@@ -13,7 +13,9 @@ function get(url) {
   }).on('error', reject));
 }
 const keep = ['name', 'source', 'cantripProgression', 'preparedSpellsProgression', 'spellsKnownProgression',
-  'casterProgression', 'classTableGroups', 'startingProficiencies', 'primaryAbility'];
+  'casterProgression', 'classTableGroups', 'startingProficiencies', 'primaryAbility',
+  // how many weapon masteries, invocations and metamagic options a level gives, and the spells a class always has ready
+  'itemMasteriesProgression', 'optionalfeatureProgression', 'additionalSpells'];
 async function main() {
   const classes = await Promise.all(names.map(async name => {
     const json = await get(`https://raw.githubusercontent.com/5etools-mirror-3/5etools-src/main/data/class/class-${name}.json`);

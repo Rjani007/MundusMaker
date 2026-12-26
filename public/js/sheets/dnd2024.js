@@ -1,15 +1,14 @@
-import { levelUpPanel } from './dndlevelup.js';
 // D&D 5.5e (2024 rules) character sheet + creation wizard, powered by the
 // bundled SRD 5.2 content pack (public/srd52/, CC-BY-4.0).
 
-import { el, esc, makeRng } from '../util.js';
+import { levelUpPanel, choicesPanel } from './dndlevelup.js';
+import { el, esc } from '../util.js';
 import { api } from '../api.js';
-import { nameFor } from '../names.js';
 import { normalizeSpell, normalizeItem } from '../importers.js';
 import { linkDice } from '../render.js';
 import {
-  dotsHtml, boxesHtml, rollBtn, kvHtml, sectionHtml,
-  frow, textInput, numInput, areaInput, listEdit, surprisePickButton,
+  boxesHtml, rollBtn, kvHtml, sectionHtml,
+  frow, textInput, numInput, areaInput, listEdit,
 } from './sheetlib.js';
 
 export const label = 'D&D 5.5e (2024)';
@@ -27,8 +26,8 @@ async function fetchPack(name) {
   return cache[name];
 }
 export async function loadData() {
-  const [classes, species, backgrounds, feats, spells, equipment, progression] = await Promise.all(
-    ['classes', 'species', 'backgrounds', 'feats', 'spells', 'equipment', 'progression'].map(fetchPack));
+  const [classes, species, backgrounds, feats, spells, equipment, magic, options, progression] = await Promise.all(
+    ['classes', 'species', 'backgrounds', 'feats', 'spells', 'equipment', 'magicitems', 'options', 'progression'].map(fetchPack));
   return {
     classes: classes.classes.map(c => {
       const p = progression.classes.find(p => p.name === c.name) || {};
@@ -38,14 +37,14 @@ export async function loadData() {
         from: (sk.any ? SKILLS.map(([n]) => n) : sk.choose?.from || c.skills.from).map(canonSkill) } };
     }), species: species.species, backgrounds: backgrounds.backgrounds.map(b => ({ ...b,
       skills: b.skills.map(canonSkill), equipment: b.equipment || b.text.match(/Equipment:\.?\s*([^\n]+)/i)?.[1] || '' })),
-    feats: feats.feats.map(f => ({ ...f, ...progression.feats?.find(p => p.name === f.name) })), spells: spells.spells, equipment: equipment.equipment,
+    feats: feats.feats.map(f => ({ ...f, ...progression.feats?.find(p => p.name === f.name) })), spells: spells.spells,
+    equipment: [...equipment.equipment, ...magic.items], options,
   };
 }
 
 // Bundled classes win name clashes; the creator and advancement also read
 // the user's local packs through loadCreatorData().
 const lower = (s) => String(s || '').trim().toLowerCase();
-const personName = () => nameFor(makeRng(`dnd-wizard:${Date.now()}:${Math.random()}`), 'person');
 
 function clean5eText(s) {
   return String(s || '')
@@ -69,97 +68,6 @@ function entriesText(value) {
 
 function importedClassName(feature) {
   return feature?.className || feature?.class?.name || '';
-}
-
-function normalizeImportedFeature(feature, packName, kind) {
-  const level = Number(feature?.level);
-  if (!feature?.name || !Number.isInteger(level) || level < 1 || level > 20) return null;
-  return {
-    name: clean5eText(feature.name), level,
-    text: entriesText(feature.entries), kind,
-    pack: packName,
-  };
-}
-
-/**
- * Resolve one class for the advancement assistant. Bundled SRD class and
- * subclass features are authoritative; locally imported 5etools data is a
- * fallback for non-SRD classes/subclasses and is never written until level-up.
- */
-export async function loadAdvancementClass(className, subclassName = '') {
-  const data = await loadData();
-  const bundled = data.classes.find((c) => lower(c.name) === lower(className));
-  const bundledSubclassMatches = lower(bundled?.subclass?.name) === lower(subclassName);
-  const out = bundled ? {
-    name: bundled.name,
-    hitDie: bundled.hitDie,
-    source: 'SRD 5.2',
-    features: (bundled.features || []).map((f) => ({ ...f, kind: 'class', pack: 'SRD 5.2' })),
-    subclassFeatures: bundledSubclassMatches
-      ? (bundled.subclass.features || []).map((f) => ({ ...f, kind: 'subclass', pack: 'SRD 5.2' }))
-      : [],
-  } : null;
-  if (out && (!subclassName || bundledSubclassMatches)) return out;
-
-  let packs = [];
-  try {
-    const relevant = new Set(['class', 'classFeature', 'subclass', 'subclassFeature']);
-    const metas = (await api.library()).filter((meta) => !Array.isArray(meta.kinds)
-      || meta.kinds.some((kind) => relevant.has(kind)));
-    packs = await Promise.all(metas.map(async (meta) => {
-      try { return { meta, pack: await api.libraryPack(meta.id) }; }
-      catch { return null; }
-    }));
-  } catch { /* older server, or no imported library */ }
-
-  const wantedClass = lower(className), wantedSubclass = lower(subclassName);
-  const importedClassFeatures = [], importedSubclassFeatures = [];
-  let importedClass = null;
-
-  for (const item of packs.filter(Boolean)) {
-    const { meta, pack } = item;
-    const packName = meta.name || 'Imported pack';
-    const rawClass = (pack.class || []).find((c) => lower(c.name) === wantedClass);
-    if (!importedClass && rawClass) importedClass = rawClass;
-
-    if (!bundled) {
-      for (const f of pack.classFeature || []) {
-        if (lower(importedClassName(f)) !== wantedClass) continue;
-        const normalized = normalizeImportedFeature(f, packName, 'class');
-        if (normalized) importedClassFeatures.push(normalized);
-      }
-    }
-
-    if (wantedSubclass && !(bundled && lower(bundled.subclass?.name) === wantedSubclass)) {
-      const aliases = new Set([wantedSubclass]);
-      const subclasses = [...(pack.subclass || []), ...((rawClass?.subclasses || []).filter((s) => typeof s === 'object'))];
-      for (const sub of subclasses) {
-        if (lower(sub.className || className) !== wantedClass) continue;
-        if (![lower(sub.name), lower(sub.shortName)].includes(wantedSubclass)) continue;
-        aliases.add(lower(sub.name)); aliases.add(lower(sub.shortName));
-      }
-      for (const f of pack.subclassFeature || []) {
-        if (lower(importedClassName(f)) !== wantedClass) continue;
-        const sub = lower(f.subclassShortName || f.subclassName);
-        if (!aliases.has(sub)) continue;
-        const normalized = normalizeImportedFeature(f, packName, 'subclass');
-        if (normalized) importedSubclassFeatures.push(normalized);
-      }
-    }
-  }
-
-  if (out) {
-    if (!out.subclassFeatures.length) out.subclassFeatures = importedSubclassFeatures;
-    return out;
-  }
-  if (!importedClass && !importedClassFeatures.length) return null;
-  return {
-    name: importedClass?.name || className,
-    hitDie: Number(importedClass?.hd?.faces || importedClass?.hitDie || 8),
-    source: 'Imported library',
-    features: importedClassFeatures,
-    subclassFeatures: importedSubclassFeatures,
-  };
 }
 
 // ---------- creator data: bundled SRD + the user's imported library (1.2) ----------
@@ -252,7 +160,7 @@ export async function loadCreatorData() {
     backgrounds: [...base.backgrounds],
     feats: [...base.feats],
     spells: base.spells.map((s) => ({ ...s })),
-    equipment: base.equipment.map(e => ({ ...e, kind: e.category })),
+    equipment: base.equipment.map(e => ({ ...e, kind: e.kind || e.category })),
     warnings: [],
   };
   let packs = [];
@@ -332,57 +240,7 @@ export const wizardData = loadCreatorData;
 // ---------- rules constants ----------
 
 export { ABILITIES, SKILLS, mod, profBonus, defaults } from './dndrules.js';
-import { ABILITIES, ABILITY_NAMES, SKILLS, mod, profBonus, defaults, fmtMod, passivePerception, skillBonus, attackBonus } from './dndrules.js';
-
-/** Mutates a sheet by exactly one level and returns the applied changes. */
-export function advanceLevel(data, classData, { hpGain, addToCurrent = true } = {}) {
-  if (!data?.klass) throw new Error('This sheet has no class to advance.');
-  const from = Math.max(1, Number(data.klass.level) || 1);
-  if (from >= 20) throw new Error('This character is already level 20.');
-  if (!classData || lower(classData.name) !== lower(data.klass.name)) {
-    throw new Error(`No advancement data found for ${data.klass.name || 'this class'}.`);
-  }
-  const to = from + 1;
-  const gain = Math.max(1, Math.floor(Number(hpGain) || 1));
-  const candidates = [...(classData.features || []), ...(classData.subclassFeatures || [])]
-    .filter((f) => Number(f.level) === to);
-
-  data.features ??= [];
-  const added = [];
-  const seen = new Set();
-  for (const f of candidates) {
-    const candidateKey = `${f.kind || 'class'}:${lower(f.name)}`;
-    if (seen.has(candidateKey)) continue;
-    seen.add(candidateKey);
-    let source = f.kind === 'subclass'
-      ? `${data.klass.subclass || 'Subclass'} ${to}`
-      : `${classData.name} ${to}`;
-    if (f.pack && f.pack !== 'SRD 5.2') source += ` · ${f.pack}`;
-    const duplicate = data.features.some((old) => lower(old.name) === lower(f.name)
-      && lower(old.source) === lower(source));
-    if (duplicate) continue;
-    const feature = { name: f.name, source, text: f.text || '' };
-    if (f.pack && f.pack !== 'SRD 5.2') feature.pack = f.pack;
-    data.features.push(feature);
-    added.push(feature);
-  }
-
-  data.klass.level = to;
-  data.klass.hitDie = Number(classData.hitDie) || data.klass.hitDie || 8;
-  data.hp ??= { max: 0, current: 0, temp: 0 };
-  data.hp.max = Math.max(0, Number(data.hp.max) || 0) + gain;
-  if (addToCurrent) data.hp.current = Math.max(0, Number(data.hp.current) || 0) + gain;
-  data.hitDice ??= { spent: 0 };
-  data.hitDice.spent = Math.min(Number(data.hitDice.spent) || 0, to);
-  data.advancement ??= { log: [] };
-  data.advancement.log ??= [];
-  data.advancement.log.push({
-    at: new Date().toISOString(), from, to, hpGain: gain,
-    features: added.map((f) => f.name),
-  });
-  if (data.advancement.log.length > 40) data.advancement.log.splice(0, data.advancement.log.length - 40);
-  return { from, to, hpGain: gain, features: added };
-}
+import { ABILITIES, ABILITY_NAMES, SKILLS, mod, profBonus, defaults, fmtMod, passivePerception, skillBonus, attackBonus, usesText } from './dndrules.js';
 
 export function summary(data) {
   const d = data || defaults();
@@ -399,6 +257,41 @@ export function searchText(data) {
 
 // ---------- rendered sheet ----------
 
+const savePills = (d, pb) => ABILITIES.map((a) => {
+  const isProf = (d.saves || []).includes(a);
+  const m = mod(d.abilities?.[a]) + (isProf ? pb : 0);
+  return `<span class="sheet-pill${isProf ? ' on' : ''}">${rollBtn({ kind: 'check', mod: m, label: `${ABILITY_NAMES[a]} save` }, `${a.toUpperCase()} ${fmtMod(m)}`, 'Roll save — Shift/Ctrl for adv/dis')}</span>`;
+}).join(' ');
+
+const toHit = (atk) => { const b = attackBonus(atk); return b == null ? esc(atk.bonus) : rollBtn({ kind: 'check', mod: b, label: `${atk.name} attack` }, `${fmtMod(b)} to hit`, 'Attack roll — Shift/Ctrl adv/dis'); };
+const attackRows = (d) => ((d.attacks || []).length
+  ? d.attacks.map((atk) => `<div class="sheet-kv"><span class="sk">${esc(atk.name)}</span><span class="sv">` +
+      toHit(atk) +
+      ` · ${linkDice(esc(atk.damage || ''))}${atk.notes ? ` <span class="muted">${esc(atk.notes)}</span>` : ''}</span></div>`).join('')
+  : '<div class="muted small">No attacks recorded.</div>');
+const initiativeBonus = (d) => mod(d.abilities?.dex) + (Number(d.initiativeBonus) || 0);
+const spellLine = (sc) => `${esc((sc.ability || '').toUpperCase())} · save DC ${esc(sc.dc ?? '—')} · ${rollBtn({ kind: 'check', mod: sc.attackBonus || 0, label: 'Spell attack' }, `${fmtMod(sc.attackBonus || 0)} to hit`, 'Spell attack roll')}`;
+
+/** What a GM needs from this sheet in a fight (the encounter tracker). Rolls
+ *  work; nothing in it edits the sheet. */
+export function combatHtml(data) {
+  const d = { ...defaults(), ...(data || {}) }, pb = profBonus(d.klass?.level), sc = d.spellcasting;
+  const slots = Object.entries(sc?.slots || {}).filter(([, s]) => s.max > 0)
+    .map(([lvl, s]) => `level ${lvl}: ${Math.max(0, s.max - (s.used || 0))}/${s.max}`).join(' · ');
+  return `<div class="sheet sheet-dnd">
+    <div class="sheet-head"><span class="sheet-title">${esc(summary({ ...d, klass: d.klass || {}, species: d.species || {} }))}</span></div>
+    ${kvHtml('AC', esc(d.ac)) + kvHtml('Speed', `${esc(d.speed)} ft.`) + kvHtml('Hit points', `${esc(d.hp?.current)} / ${esc(d.hp?.max)} on the sheet`) +
+      kvHtml('Initiative', rollBtn({ kind: 'check', mod: initiativeBonus(d), label: 'Initiative' }, fmtMod(initiativeBonus(d)), 'Roll initiative')) +
+      kvHtml('Passive Perception', esc(passivePerception({ ...d, abilities: d.abilities || {} }, pb)))}
+    ${sectionHtml('Saving throws', `<div class="sheet-pills">${savePills(d, pb)}</div>`)}
+    ${sectionHtml('Attacks', attackRows(d))}
+    ${sc ? sectionHtml('Spells', kvHtml('Casting', spellLine(sc)) + (slots ? kvHtml('Slots left', esc(slots)) : '') +
+      (sc.cantrips?.length ? kvHtml('Cantrips', esc(sc.cantrips.join(', '))) : '') +
+      ([...(sc.prepared || []), ...(sc.alwaysPrepared || [])].length ? kvHtml('Prepared', esc([...(sc.prepared || []), ...(sc.alwaysPrepared || [])].join(', '))) : '')) : ''}
+    ${d.features?.length ? sectionHtml('Features', `<div class="small">${d.features.map((f) => `<span title="${esc(f.text || '')}">${esc(f.name)}</span>`).join(' · ')}</div>`) : ''}
+  </div>`;
+}
+
 export function html(data) {
   const d = { ...defaults(), ...(data || {}) };
   const pb = profBonus(d.klass.level);
@@ -409,25 +302,12 @@ export function html(data) {
       `<div class="ab-m">${rollBtn({ kind: 'check', mod: m, label: `${ABILITY_NAMES[a]} check` }, fmtMod(m), 'Roll — Shift for advantage, Ctrl for disadvantage')}</div></div>`;
   }).join('');
 
-  const saveRow = ABILITIES.map((a) => {
-    const isProf = d.saves.includes(a);
-    const m = mod(d.abilities[a]) + (isProf ? pb : 0);
-    return `<span class="sheet-pill${isProf ? ' on' : ''}">${rollBtn({ kind: 'check', mod: m, label: `${ABILITY_NAMES[a]} save` }, `${a.toUpperCase()} ${fmtMod(m)}`, 'Roll save — Shift/Ctrl for adv/dis')}</span>`;
-  }).join(' ');
-
   const skillRows = SKILLS.map(([name, a]) => {
     const entry = (d.skills || []).find((s) => s.key === name);
     const bonus = skillBonus(d, name, pb);
     const mark = entry ? (entry.prof === 'expert' ? '◉' : '●') : '○';
     return `<div class="sheet-skill">${mark} ${rollBtn({ kind: 'check', mod: bonus, label: name }, `${name} ${fmtMod(bonus)}`, 'Roll — Shift/Ctrl for adv/dis')} <span class="muted">(${a.toUpperCase()})</span></div>`;
   }).join('');
-
-  const toHit = (atk) => { const b = attackBonus(atk); return b == null ? esc(atk.bonus) : rollBtn({ kind: 'check', mod: b, label: `${atk.name} attack` }, `${fmtMod(b)} to hit`, 'Attack roll — Shift/Ctrl adv/dis'); };
-  const attacks = (d.attacks || []).length
-    ? d.attacks.map((atk) => `<div class="sheet-kv"><span class="sk">${esc(atk.name)}</span><span class="sv">` +
-        toHit(atk) +
-        ` · ${linkDice(esc(atk.damage || ''))}${atk.notes ? ` <span class="muted">${esc(atk.notes)}</span>` : ''}</span></div>`).join('')
-    : '<div class="muted small">No attacks recorded.</div>';
 
   let spellsHtml = '';
   if (d.spellcasting) {
@@ -436,11 +316,11 @@ export function html(data) {
       .map(([lvl, s]) => kvHtml(`Level ${lvl} slots`, boxesHtml(s.max, s.used || 0, `spellcasting.slots.${lvl}.used`, `Level ${lvl} spell slots`)))
       .join('');
     spellsHtml = sectionHtml('Spellcasting',
-      kvHtml('Ability', `${esc((sc.ability || '').toUpperCase())} · save DC ${esc(sc.dc ?? '—')} ·${rollBtn({ kind: 'check', mod: sc.attackBonus || 0, label: 'Spell attack' }, `${fmtMod(sc.attackBonus || 0)} to hit`, 'Spell attack roll')}`) +
+      kvHtml('Ability', spellLine(sc)) +
       slotRows +
       ((sc.cantrips || []).length ? kvHtml('Cantrips', esc(sc.cantrips.join(', '))) : '') +
       ((sc.prepared || []).length ? kvHtml('Prepared', esc(sc.prepared.join(', '))) : ''));
-    if (sc.alwaysPrepared?.length) spellsHtml += sectionHtml('Always prepared · subclass', esc(sc.alwaysPrepared.join(', ')));
+    if (sc.alwaysPrepared?.length) spellsHtml += sectionHtml('Always prepared', esc(sc.alwaysPrepared.join(', ')));
     if (sc.spellbook?.length) spellsHtml += sectionHtml('Spellbook', esc(sc.spellbook.join(', ')));
   }
 
@@ -448,7 +328,6 @@ export function html(data) {
     `<div class="sheet-feature"><strong>${esc(f.name)}</strong>${f.source ? ` <span class="muted small">(${esc(f.source)})</span>` : ''}<div class="sheet-feature-text">${esc(f.text || '').replace(/\n/g, '<br>')}</div></div>`).join('');
 
   const equipment = (d.equipment || []).map((e) => `${esc(e.name)}${e.qty > 1 ? ` ×${esc(e.qty)}` : ''}`).join(', ');
-  const initiative = fmtMod(mod(d.abilities.dex) + (d.initiativeBonus || 0));
 
   return `<div class="sheet sheet-dnd">
     <div class="sheet-head">
@@ -457,17 +336,17 @@ export function html(data) {
     </div>
     <div class="sb-abilities">${abilityTiles}</div>
     ${sectionHtml('Combat',
-      kvHtml('AC', esc(d.ac)) + kvHtml('Initiative', rollBtn({ kind: 'check', mod: mod(d.abilities.dex) + (d.initiativeBonus || 0), label: 'Initiative' }, initiative, 'Roll initiative')) +
+      kvHtml('AC', esc(d.ac)) + kvHtml('Initiative', rollBtn({ kind: 'check', mod: initiativeBonus(d), label: 'Initiative' }, fmtMod(initiativeBonus(d)), 'Roll initiative')) +
       kvHtml('Speed', `${esc(d.speed)} ft.`) +
       kvHtml('Hit points', `${esc(d.hp.current)} / ${esc(d.hp.max)}${d.hp.temp ? ` (+${esc(d.hp.temp)} temp)` : ''}`) +
       kvHtml('Hit dice', `${boxesHtml(d.klass.level, d.hitDice.spent || 0, 'hitDice.spent', 'Hit dice spent')} d${esc(d.klass.hitDie)}`) +
       kvHtml('Death saves', `${boxesHtml(3, d.deathSaves?.success || 0, 'deathSaves.success', 'Death save successes')} successes · ${boxesHtml(3, d.deathSaves?.failure || 0, 'deathSaves.failure', 'Death save failures')} failures`) +
       kvHtml('Proficiency', fmtMod(pb)))}
-    ${sectionHtml('Saving throws', `<div class="sheet-pills">${saveRow}</div>`)}
+    ${sectionHtml('Saving throws', `<div class="sheet-pills">${savePills(d, pb)}</div>`)}
     ${sectionHtml('Skills', `<div class="sheet-skills">${skillRows}</div>` + kvHtml('Passive Perception', String(passivePerception(d, pb))))}
-    ${sectionHtml('Attacks', attacks)}
+    ${sectionHtml('Attacks', attackRows(d))}
     ${spellsHtml}
-    ${d.innateSpells?.length ? sectionHtml('Species & feat spells', d.innateSpells.map(s => kvHtml(s.name, `${esc(s.source)} · ${esc((s.ability || '').toUpperCase())}${s.uses ? ` · ${esc(s.uses)}/Long Rest` : ''}`)).join('')) : ''}
+    ${d.innateSpells?.length ? sectionHtml('Spells from features and feats', d.innateSpells.map(s => kvHtml(s.name, `${esc(s.source)} · ${esc((s.ability || '').toUpperCase())}${s.uses ? ` · ${esc(usesText(s.uses))}` : ''}`)).join('')) : ''}
     ${d.languages?.length ? sectionHtml('Languages & proficiencies', kvHtml('Languages', esc(d.languages.join(', '))) + kvHtml('Training', esc([...(d.proficiencies?.armor || []), ...(d.proficiencies?.weapons || []), ...(d.proficiencies?.tools || [])].join(', ')))) : ''}
     ${features ? sectionHtml('Features & traits', features) : ''}
     ${equipment ? sectionHtml('Equipment', `<div class="small">${equipment}</div>` + kvHtml('Coins', `${esc(d.coins.gp || 0)} gp, ${esc(d.coins.sp || 0)} sp, ${esc(d.coins.cp || 0)} cp`)) : ''}
@@ -512,8 +391,9 @@ export function editor(block, save) {
         }), a.toUpperCase()))));
 
   const advanceDetails = levelUpPanel(d, save, loadCreatorData);
-  function invalidateAdvancePreview() { advanceDetails.dispatchEvent(new Event('advance-refresh')); }
-  wrap.append(advanceDetails);
+  const choices = choicesPanel(d, save, loadCreatorData);
+  function invalidateAdvancePreview() { for (const panel of [advanceDetails, choices]) panel.dispatchEvent(new Event('advance-refresh')); }
+  wrap.append(advanceDetails, choices);
   wrap.append(el('p', { class: 'small muted' }, 'Changing AC or an attack’s numbers here makes them manual. Level-up preserves those overrides.'));
 
   // skills: none / proficient / expertise
@@ -578,7 +458,9 @@ export function editor(block, save) {
           save();
         }, { min: 0, max: 9 })))),
       frow('Cantrips', textInput((sc.cantrips || []).join(', '), (v) => { sc.cantrips = v.split(',').map((s) => s.trim()).filter(Boolean); save(); }, { placeholder: 'comma-separated', style: 'flex:1' })),
-      frow('Prepared', textInput((sc.prepared || []).join(', '), (v) => { sc.prepared = v.split(',').map((s) => s.trim()).filter(Boolean); save(); }, { placeholder: 'comma-separated', style: 'flex:1' })));
+      ...[['Prepared', 'prepared'], ...(sc.alwaysPrepared?.length ? [['Always prepared', 'alwaysPrepared']] : []), ...(sc.spellbook ? [['Spellbook', 'spellbook']] : [])].map(([title, key]) =>
+        frow(title, textInput((sc[key] || []).join(', '), (v) => { sc[key] = v.split(',').map((s) => s.trim()).filter(Boolean); save(); }, { placeholder: 'comma-separated', style: 'flex:1' }))),
+      el('p', { class: 'small muted' }, 'To pick from lists instead, open Choices above.'));
   };
   renderSc();
   wrap.append(el('details', {}, el('summary', {}, 'Spellcasting'), scWrap));
@@ -607,15 +489,12 @@ export function writePdf(w, data) {
   w.line(summary(d), { bold: true });
   if (d.background.name) w.line(`${d.background.name} background${d.background.feat ? ` — ${d.background.feat}` : ''}`);
   w.line(ABILITIES.map((a) => `${a.toUpperCase()} ${d.abilities[a]} (${fmtMod(mod(d.abilities[a]))})`).join('   '));
-  w.line(`AC ${d.ac}   Initiative ${fmtMod(mod(d.abilities.dex))}   Speed ${d.speed} ft.   HP ${d.hp.max}   Hit dice ${d.klass.level}d${d.klass.hitDie}   Proficiency ${fmtMod(pb)}`);
+  w.line(`AC ${d.ac}   Initiative ${fmtMod(initiativeBonus(d))}   Speed ${d.speed} ft.   HP ${d.hp.max}   Hit dice ${d.klass.level}d${d.klass.hitDie}   Proficiency ${fmtMod(pb)}`);
   w.line(`Passive Perception ${passivePerception(d, pb)}   Death saves: ${d.deathSaves?.success || 0} successes, ${d.deathSaves?.failure || 0} failures`);
   w.line(`Saves: ${ABILITIES.map((a) => `${a.toUpperCase()} ${fmtMod(mod(d.abilities[a]) + (d.saves.includes(a) ? pb : 0))}${d.saves.includes(a) ? '*' : ''}`).join(', ')}`);
   const profSkills = SKILLS.filter(([n]) => d.skills.some((s) => s.key === n));
   if (profSkills.length) {
-    w.line(`Skills: ${profSkills.map(([n, a]) => {
-      const entry = d.skills.find((s) => s.key === n);
-      return `${n} ${fmtMod(mod(d.abilities[a]) + pb * (entry.prof === 'expert' ? 2 : 1))}`;
-    }).join(', ')}`);
+    w.line(`Skills: ${profSkills.map(([n]) => `${n} ${fmtMod(skillBonus(d, n, pb))}`).join(', ')}`);
   }
   for (const atk of d.attacks || []) { const b = attackBonus(atk); w.line(`Attack: ${atk.name} ${b == null ? atk.bonus : `${fmtMod(b)} to hit`}, ${atk.damage || ''} ${atk.notes || ''}`); }
   if (d.spellcasting) {
@@ -623,7 +502,10 @@ export function writePdf(w, data) {
     w.line(`Spellcasting (${(sc.ability || '').toUpperCase()}): DC ${sc.dc}, ${fmtMod(sc.attackBonus || 0)} to hit; slots ${Object.entries(sc.slots || {}).filter(([, s]) => s.max).map(([l, s]) => `L${l}: ${s.max}`).join(', ')}`);
     if (sc.cantrips?.length) w.line(`Cantrips: ${sc.cantrips.join(', ')}`);
     if (sc.prepared?.length) w.line(`Prepared: ${sc.prepared.join(', ')}`);
+    if (sc.alwaysPrepared?.length) w.line(`Always prepared: ${sc.alwaysPrepared.join(', ')}`);
+    if (sc.spellbook?.length) w.line(`Spellbook: ${sc.spellbook.join(', ')}`);
   }
+  if (d.innateSpells?.length) w.line(`Spells from features and feats: ${d.innateSpells.map((s) => `${s.name} (${[s.source, usesText(s.uses)].filter(Boolean).join(', ')})`).join('; ')}`);
   if (d.equipment?.length) w.line(`Equipment: ${d.equipment.map((e) => e.qty > 1 ? `${e.name} x${e.qty}` : e.name).join(', ')}`);
   for (const f of d.features || []) w.para(`${f.name}${f.source ? ` (${f.source})` : ''}. ${f.text || ''}`);
   for (const k of ['traits', 'ideals', 'bonds', 'flaws']) {

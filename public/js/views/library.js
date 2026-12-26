@@ -4,7 +4,7 @@
 
 import { el, uid, toast } from '../util.js';
 import { state, types, newEntity, saveEntity, findByName } from '../state.js';
-import { monsterToStat, spellToEntity, itemToEntity } from '../importers.js';
+import { monsterToStat, creatureType, spellToEntity, itemToEntity, itemFacts } from '../importers.js';
 import { crFromStat } from '../encounter.js';
 import { invalidateCreatorData } from '../sheets/dnd2024.js';
 import { api } from '../api.js';
@@ -61,7 +61,7 @@ export function render(container) {
     if (findByName(mon.name)) { toast(`“${mon.name}” already exists`); return; }
     const stat = monsterToStat(mon);
     const e = newEntity(mon.name, types().creature ? 'creature' : 'note');
-    e.tags = [String(typeof mon.type === 'string' ? mon.type : mon.type?.type || '').toLowerCase(), `cr-${crFromStat(stat) || '0'}`].filter(Boolean);
+    e.tags = [creatureType(mon.type), `cr-${crFromStat(stat) || '0'}`].filter(Boolean);
     e.blocks = [{ id: uid(), kind: 'statblock', text: '', secret: false, stat }];
     await saveEntity(e);
     toast(`Added ${mon.name} to ${state.world.name}`);
@@ -125,7 +125,7 @@ export function render(container) {
         const detail = tab === 'spell'
           ? [`${row.castingTime} · ${row.range} · ${row.duration}`, row.components ? `Components: ${row.components}` : '', row.text, row.higherLevel ? `At higher levels. ${row.higherLevel}` : ''].filter(Boolean).join('\n\n')
           : tab === 'item'
-            ? [[row.cost, row.weight ? `${row.weight} lb.` : '', row.damage, row.ac ? `AC ${row.ac}` : '', row.attune].filter(Boolean).join(' · '), row.text].filter(Boolean).join('\n\n')
+            ? [[row.attune, ...itemFacts(row).map(([label, value]) => `${label} ${value}`)].filter(Boolean).join(' · '), row.text].filter(Boolean).join('\n\n')
             : `${(row.size || []).join?.('/') || ''} — use “+ Add to world” for the full statblock.`;
         listWrap.append(el('div', {
           class: 'small', style: 'padding:8px 12px;border-left:2px solid var(--accent);margin:0 0 6px;white-space:pre-wrap;color:var(--muted)',

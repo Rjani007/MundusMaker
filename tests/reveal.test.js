@@ -64,6 +64,24 @@ test('relations gain a stable id; overlays and entries reveal too', async () => 
   assert.equal(vex.gmOnly, true);
 });
 
+test('a secret map label stays off player maps until it is revealed', async () => {
+  const { applyReveal, undoReveal } = await load('revealcore.js');
+  const { overlayVisible } = await load('projection.js');
+  const { safetyCheck } = await load('safety.js');
+  const { session, mara, vex, byId } = world();
+  mara.map.labels = [{ id: 'l1', x: 0.5, y: 0.5, text: vex.name, secret: true }, { id: 'l2', x: 0.2, y: 0.2, text: 'Old mill' }];
+  const seen = (gm) => mara.map.labels.filter((l) => overlayVisible(l, { gm })).map((l) => l.text);
+  const warned = () => safetyCheck({ worldId: 'w', entities: [...byId.values()] }).some((f) => f.kind === 'label' && /map label/.test(f.where));
+  assert.deepEqual(seen(true), [vex.name, 'Old mill']);
+  assert.deepEqual(seen(false), ['Old mill']);
+  assert.equal(warned(), false, 'a secret label is not player-visible, so nothing leaks');
+  const rec = applyReveal(mara, { kind: 'overlay', list: 'labels', ref: 'l1' }, { session, makeId });
+  assert.deepEqual(seen(false), [vex.name, 'Old mill']);
+  assert.equal(warned(), true, 'once shown, naming a hidden entry is worth a warning');
+  assert.equal(undoReveal(session, rec.id, byId).ok, true);
+  assert.deepEqual(seen(false), ['Old mill']);
+});
+
 test('revealed content reaches the player projection, and the log never does', async () => {
   const { applyReveal, undoReveal } = await load('revealcore.js');
   const { projectPlayerWorld } = await load('projection.js');

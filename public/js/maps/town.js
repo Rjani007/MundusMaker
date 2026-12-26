@@ -711,6 +711,14 @@ function orientCoastalModel(model, side) {
 }
 
 export function buildTownModel(map) {
+  const model = planTownModel(map);
+  // the GM's own names for the landmarks, by their generated order (modern
+  // towns read map.placeNames themselves)
+  if (map.placeNames && map.params?.era !== 'modern') model.buildings.filter((b) => b.landmark).forEach((b, i) => { b.label = String(map.placeNames[i] || '').trim() || b.landmark; });
+  return model;
+}
+
+function planTownModel(map) {
   // modern towns (1.9) are a separate era with their own streams; the era is
   // read from the stored params, never from defaults, so no old town changes
   if (map.params?.era === 'modern') return map.params.modernLayout === 'tensor' ? buildTensorCity(map) : buildModernTown(map);
@@ -1227,7 +1235,7 @@ export function renderTownBase(map, model, scale = 1) {
   for (const b of m.buildings) {
     if (!b.landmark) continue;
     ctx.fillStyle = th.label;
-    ctx.fillText(b.landmark, b.x, b.y - Math.max(b.w, b.h) / 2 - 5);
+    ctx.fillText(b.label || b.landmark, b.x, b.y - Math.max(b.w, b.h) / 2 - 5);
   }
   if (m.plazaLabel) {
     ctx.fillStyle = th.label;

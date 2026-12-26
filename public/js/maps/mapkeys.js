@@ -13,13 +13,16 @@
 //   landmark:<i>:<name>    town landmarks: i counts landmark buildings in model
 //                          order, name is the generated one
 //   hex:<col>,<row>        the region's fixed hex overlay (flat-top, R = 24)
+//   square:<x>,<y>         any square of an outdoor map
 //
 // Everything here reads a finished model and draws in the overlay pass: no
 // generator stream is read and no model is written, so a map without keys
 // renders exactly as before.
 
-import { settlementSites, siteKey } from './crossscale.js';
+import { settlementSites, landmarkSites, featureSites } from './crossscale.js';
 import { dungeonRooms } from './dungeon.js';
+import { roomsOf } from './interior.js';
+import { squareName } from './outdoorplans.js';
 
 export const HEX_R = 24;
 const HEX_ROW = Math.sqrt(3) * HEX_R;
@@ -49,8 +52,10 @@ export const hexName = (col, row) => `Hex ${pad2(col)}${pad2(row)}`;
 /** Words for an anchor that no longer resolves (its key embeds a name). */
 export function anchorFallbackLabel(anchor) {
   const [kind, a, b] = String(anchor).split(':');
-  if (kind === 'room') { const [x, y] = String(b || '').split(','); return `A room on level ${Number(a) + 1} (cell ${x}, ${y})`; }
+  if (kind === 'room') { const [x, y] = String(b || '').split(','); return `A room${Number(a) ? ` on level ${Number(a) + 1}` : ''} (cell ${x}, ${y})`; }
   if (kind === 'hex') { const [col, row] = String(a || '').split(',').map(Number); return hexName(col, row); }
+  if (kind === 'pin') return 'A note on the picture';
+  if (kind === 'square') { const [x, y] = String(a || '').split(',').map(Number); return `Square ${squareName(x || 0, y || 0)}`; }
   try { return decodeURIComponent(b || '') || anchor; } catch { return anchor; }
 }
 
@@ -68,8 +73,18 @@ function roomCell(room) {
   return best;
 }
 
+/** Rooms that have a number and a name of their own. The renderer leaves its
+ *  label position on the room, so a key's ring sits on the number whatever
+ *  furniture moved it. */
+const namedRooms = (rooms, level, cell) => rooms.map((room) => {
+  const [x, y] = roomCell(room);
+  return { anchor: `room:${level}:${x},${y}`, label: room.name ? `${room.id}. ${room.name}` : `Room ${room.id}`, title: room.name || '', n: room.id, level,
+    x: room.labelX ?? (room.cx + 0.5) * cell, y: room.labelY ?? (room.cy + 0.5) * cell, cells: room.cells };
+});
+
 export const dungeonKeys = {
   places(map, model, level, cell) {
+    if (model.plan === 'delve') return namedRooms(model.rooms.filter((r) => !r.passage && r.cells.length > 1).sort((a, b) => a.id - b.id), level, cell);
     return dungeonRooms(model.grid, model.cols, model.rows).map((room, i) => {
       const [x, y] = roomCell(room);
       return { anchor: `room:${level}:${x},${y}`, label: `Room ${i + 1}`, n: i + 1, level,
@@ -85,6 +100,57 @@ export const dungeonKeys = {
   at(map, model, level, x, y, cell) {
     const cx = Math.floor(x / cell), cy = Math.floor(y / cell);
     return this.places(map, model, level, cell).find((p) => p.cells.some((c) => c[0] === cx && c[1] === cy)) || null;
+  },
+};
+
+/** Rooms of a building. Real plans name them; older ones only number them. */
+export const buildingKeys = {
+  places(map, model, level, cell) {
+    if (model.plan === 'building') return namedRooms(model.rooms.filter((r) => r.cells.length > 1), level, cell);
+    return namedRooms(roomsOf(model.grid, model.cols, model.rows).filter((r) => r.cells.length >= 4).map((r, i) => ({ ...r, id: i + 1 })), level, cell);
+  },
+  locate: dungeonKeys.locate,
+  at: dungeonKeys.at,
+};
+
+/** Outdoor maps: the numbered spots, or any square by its name ("K9"). A note
+ *  stays on its square when the place around it changes. */
+export const outdoorKeys = {
+  places: (map, model, level, cell) => model.rooms.map((r) => ({
+    anchor: `square:${r.square.join(',')}`, label: `${r.id}. ${r.name}`, title: r.name, n: r.id, level: 0,
+    x: r.labelX ?? (r.cx + 0.5) * cell, y: r.labelY ?? (r.cy + 0.5) * cell, square: r.square, cells: r.cells,
+  })),
+  locate(map, model, level, anchor, cell) {
+    const [kind, xy] = String(anchor).split(':'), [x, y] = String(xy).split(',').map(Number);
+    if (kind !== 'square' || !(x >= 0 && y >= 0 && x < model.cols && y < model.rows)) return null;
+    return this.places(map, model, level, cell).find((p) => p.square[0] === x && p.square[1] === y)
+      || { anchor, label: `Square ${squareName(x, y)}`, x: (x + 0.5) * cell, y: (y + 0.5) * cell, level: 0, square: [x, y], mark: squareName(x, y) };
+  },
+  at(map, model, level, x, y, cell) {
+    const cx = Math.floor(x / cell), cy = Math.floor(y / cell);
+    const near = this.places(map, model, level, cell).filter((p) => Math.hypot(p.x - x, p.y - y) < 14 || p.cells.some((c) => c[0] === cx && c[1] === cy))
+      .sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0];
+    return near || this.locate(map, model, level, `square:${cx},${cy}`, cell);
+  },
+};
+
+/** A picture has no places the app knows of, so a note sits wherever the GM
+ *  clicks: `pin:<x>,<y>` in 0..1. It is numbered, or carries the number or
+ *  name the GM gives it (`map.keys[anchor].name`), such as a printed "12b". */
+export const pictureKeys = {
+  naming: true,
+  places: () => [],
+  locate(map, model, level, anchor, size) {
+    const [kind, xy] = String(anchor).split(':'), [x, y] = String(xy).split(',').map(Number);
+    if (kind !== 'pin' || !(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return null;
+    const pins = Object.keys(map.keys || {}).filter((k) => k.startsWith('pin:')), n = pins.includes(anchor) ? pins.indexOf(anchor) + 1 : pins.length + 1, plain = `Note ${n}`;
+    const name = String(map.keys?.[anchor]?.name || '').trim(), printed = /^\d+/.exec(name);
+    return { anchor, label: name || plain, plain, title: name, n: printed ? Number(printed[0]) : n, x: x * size[0], y: y * size[1], level: 0, pin: true, mark: (name || String(n)).slice(0, 4) };
+  },
+  at(map, model, level, x, y, size) {
+    const near = Object.keys(map.keys || {}).map((k) => this.locate(map, model, level, k, size)).filter((p) => p && Math.hypot(p.x - x, p.y - y) < 16)
+      .sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0];
+    return near || this.locate(map, model, level, `pin:${(x / size[0]).toFixed(4)},${(y / size[1]).toFixed(4)}`, size);
   },
 };
 
@@ -122,11 +188,10 @@ export const worldKeys = siteKeysFor(settlementPlaces);
 
 export const regionKeys = siteKeysFor((map, model, level, size) => [
   ...settlementPlaces(map, model, level, size),
-  ...(model.landmarks || []).map((l, i) => ({ anchor: l.key || siteKey('landmark', i, l.name), label: l.name, x: l.x, y: l.y, level: 0 })),
+  ...[...landmarkSites(map, model), ...featureSites(map, model)].map((s) => ({ anchor: s.key, label: s.name, x: s.x, y: s.y, level: 0 })),
 ]);
 
-export const townKeys = siteKeysFor((map, model) =>
-  (model.buildings || []).filter((b) => b.landmark).map((b, i) => ({ anchor: siteKey('landmark', i, b.landmark), label: b.label || b.landmark, x: b.x, y: b.y, level: 0 })));
+export const townKeys = siteKeysFor((map, model) => landmarkSites(map, model).map((s) => ({ anchor: s.key, label: s.name, x: s.x, y: s.y, level: 0 })));
 
 // ---------- resolution ----------
 
@@ -162,30 +227,31 @@ export function resolveKeys(map, kind, modelFor, { level: only = null } = {}) {
   return { placed, unplaced };
 }
 
-/** GM-only badges: a gold ring on every keyed place, plus the hex name for
- *  hexes (rooms and sites already carry their number or name). */
+/** GM-only badges: a gold ring on every keyed place, plus the name of a hex or
+ *  a plain square (rooms and sites already carry their number or name). */
 export function drawKeyBadges(ctx, placed, level = 0) {
   ctx.save();
   for (const { place } of placed) {
     if ((place.level || 0) !== level) continue;
     ctx.beginPath();
-    ctx.arc(place.x, place.y, place.hex ? 16 : 12, 0, Math.PI * 2);
+    ctx.arc(place.x, place.y, place.hex ? 16 : place.pin ? 13 : 12, 0, Math.PI * 2);
+    if (place.pin) { ctx.fillStyle = 'rgba(250, 243, 224, 0.95)'; ctx.fill(); }
     ctx.lineWidth = 2.5;
     ctx.strokeStyle = 'rgba(214, 170, 60, 0.95)';
     ctx.stroke();
     ctx.lineWidth = 1;
     ctx.strokeStyle = 'rgba(40, 28, 10, 0.8)';
     ctx.stroke();
-    if (place.hex) {
-      ctx.font = 'bold 10px "Segoe UI", sans-serif';
+    const mark = place.hex ? place.label.replace('Hex ', '') : place.mark;
+    if (mark) {
+      ctx.font = `bold ${place.pin && mark.length < 3 ? 14 : 10}px "Segoe UI", sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(244, 239, 223, 0.9)';
-      const text = place.label.replace('Hex ', '');
-      ctx.strokeText(text, place.x, place.y);
+      ctx.strokeText(mark, place.x, place.y);
       ctx.fillStyle = '#3a2a18';
-      ctx.fillText(text, place.x, place.y);
+      ctx.fillText(mark, place.x, place.y);
     }
   }
   ctx.restore();

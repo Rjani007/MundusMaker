@@ -3,13 +3,14 @@
 
 import { esc } from './util.js';
 import { linkDice } from './render.js';
+import { statText } from './stattext.js';
 
 /** Escape + make dice and "+N to hit" clickable. */
 function rollable(s) {
-  let html = linkDice(esc(s));
-  html = html.replace(/([+-]\d{1,2}) to hit/g, (m, bonus) =>
-    `<a class="dice" href="#" data-dice="1d20${bonus}" title="Roll attack">${m}</a>`);
-  return html;
+  let html = linkDice(esc(statText(s)));
+  const roll = (text, bonus) => `<a class="dice" href="#" data-dice="1d20${bonus}" title="Roll attack">${text}</a>`;
+  html = html.replace(/([+-]\d{1,2}) to hit/g, roll).replace(/(Attack Roll:\s*)([+-]\d{1,2})\b/g, (_, label, bonus) => label + roll(bonus, bonus));
+  return html.replace(/\n/g, '<br>');
 }
 
 export const ABILITIES = ['str', 'dex', 'con', 'int', 'wis', 'cha'];

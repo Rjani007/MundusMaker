@@ -138,6 +138,9 @@ test('a drilled town takes its map’s era, else the world default', async () =>
   assert.equal(drilledTownEra(region('modern'), {}), 'modern', 'a map can make its towns modern');
   assert.equal(drilledTownEra(region('steampunk'), {}), 'historical', 'unknown values fall back');
   assert.equal(drilledTownEra(null, null), 'historical');
+  const county = (townEra) => ({ kind: 'region', params: { era: 'modern', ...(townEra ? { townEra } : {}) } });
+  assert.equal(drilledTownEra(county(), {}), 'modern', 'a modern region opens modern towns');
+  assert.equal(drilledTownEra(county('historical'), {}), 'historical', 'unless it says otherwise');
 });
 
 test('advancing the clock crosses months and special days, and declines invalid dates', async () => {

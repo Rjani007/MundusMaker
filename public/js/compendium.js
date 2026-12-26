@@ -3,7 +3,7 @@
 // the Handouts card picker search the same rows. Cached until a pack changes.
 
 import { api } from './api.js';
-import { loadAllMonsters, invalidateLibraryCache, normalizeSpell, normalizeItem } from './importers.js';
+import { loadAllMonsters, invalidateLibraryCache, normalizeSpell, normalizeItem, itemKind } from './importers.js';
 
 let spellsCache = null, itemsCache = null;
 
@@ -28,10 +28,12 @@ export async function loadSpells() {
 export async function loadItems() {
   if (itemsCache) return itemsCache;
   const out = [];
-  try {
-    const res = await fetch('srd52/equipment.json');
-    if (res.ok) out.push(...(await res.json()).equipment.map((i) => ({ ...normalizeItem(i), _pack: 'SRD 5.2' })));
-  } catch { /* pack-only */ }
+  for (const [file, key] of [['equipment', 'equipment'], ['magicitems', 'items']]) {
+    try {
+      const res = await fetch(`srd52/${file}.json`);
+      if (res.ok) out.push(...(await res.json())[key].map((i) => ({ ...normalizeItem(i), _pack: 'SRD 5.2' })));
+    } catch { /* pack-only */ }
+  }
   try {
     for (const meta of await api.library()) {
       if (!meta.kinds?.includes('item')) continue;
@@ -51,6 +53,10 @@ export function invalidateCompendium() {
 }
 
 const crOf = (m) => (typeof m.cr === 'object' ? m.cr?.cr : m.cr);
+const RARITIES = ['common', 'uncommon', 'rare', 'very rare', 'legendary', 'artifact'];
+export const isMagic = (item) => !!item.rarity && !/^(?:none|unknown)/i.test(item.rarity);
+// "varies" fits every rarity; "rare" must not find "very rare"
+const rarityFits = (item, rarity) => item.rarity === rarity || (/^varies/i.test(item.rarity) && rarity !== 'artifact');
 
 export const COMPENDIUM = {
   monster: {
@@ -63,7 +69,8 @@ export const COMPENDIUM = {
   },
   item: {
     label: '🗡 Items', noun: 'items',
-    filters: [['', 'all items'], ['weapon', 'weapons'], ['armor', 'armor & shields'], ['gear', 'gear']],
+    filters: [['', 'all items'], ['weapon', 'weapons'], ['armor', 'armor & shields'], ['gear', 'gear'], ['magic', 'magic items'],
+      ['common', 'magic: common'], ['uncommon', 'magic: uncommon'], ['rare', 'magic: rare'], ['very rare', 'magic: very rare'], ['legendary', 'magic: legendary'], ['artifact', 'magic: artifacts']],
   },
 };
 
@@ -81,7 +88,9 @@ export async function searchCompendium(kind, query = '', filter = '') {
     if (!named(i)) return false;
     if (filter === 'weapon' && !/weapon/.test(i.kind)) return false;
     if (filter === 'armor' && !/armor|shield/.test(i.kind)) return false;
-    if (filter === 'gear' && /weapon|armor|shield/.test(i.kind)) return false;
+    if (filter === 'gear' && (i.rarity || /weapon|armor|shield/.test(i.kind))) return false;
+    if (filter === 'magic' && !isMagic(i)) return false;
+    if (RARITIES.includes(filter) && !rarityFits(i, filter)) return false;
     return true;
   });
 }
@@ -90,5 +99,5 @@ export async function searchCompendium(kind, query = '', filter = '') {
 export function rowSummary(kind, row) {
   if (kind === 'monster') return `CR ${crOf(row) ?? '?'} · ${row._pack}`;
   if (kind === 'spell') return `${row.level === 0 ? 'cantrip' : `L${row.level}`} ${row.school} · ${row._pack}`;
-  return `${row.kind}${row.rarity ? ` · ${row.rarity}` : ''} · ${row._pack}`;
+  return `${itemKind(row)}${row.rarity ? ` · ${row.rarity}` : ''} · ${row._pack}`;
 }

@@ -2,12 +2,15 @@
 // Backup/restore and the data-folder card moved to #/settings in 0.10.
 
 import { el, toast, readSetting, writeSetting, compareNames } from '../util.js';
-import { state, types, typeOf, visibleEntities, scheduleWorldSave, createEntity, refreshWorlds } from '../state.js';
+import { state, types, typeOf, visibleEntities, scheduleWorldSave, createEntity, refreshWorlds, worldPeriod } from '../state.js';
 import { snippetFor } from '../render.js';
 import { api } from '../api.js';
 import { switchTo } from '../main.js';
-import { advanceDate, daysUntilAnnual, formatDate, isRecurring } from '../calendar.js';
-import { nameStyleForType, randomName } from '../names.js';
+import { advanceDate, comingUp, formatDate, weekdayName } from '../calendar.js';
+import { moonNotes, awayText } from './monthview.js';
+import { nameStyleForType, nameStyles, randomName } from '../names.js';
+import { PERIODS, guessPeriod, periodLabel } from '../period.js';
+import { threadsPanel } from '../threadspanel.js';
 
 // One cheap scan per app load, and only while the user still has nothing but
 // an empty world (or an older build's sample world): an upgrader's first boot
@@ -55,6 +58,12 @@ export function render(container) {
     oninput: (ev) => { w.era = ev.target.value; saveWorldSoon(); },
   });
 
+  const guess = () => periodLabel(guessPeriod({ ...w, period: undefined }, state.entities.values())).toLowerCase();
+  const periodSelect = el('select', { onchange: (ev) => {
+    if (ev.target.value) w.period = ev.target.value; else delete w.period;
+    saveWorldSoon(); syncQuickStyle();
+  } }, el('option', { value: '' }, `my characters (${guess()})`), PERIODS.map(([value, label]) => el('option', { value, selected: w.period === value }, label.replace(/^[FM]/, (c) => c.toLowerCase()))));
+
   // Real links: the stylesheet has always given these cards a pointer cursor and
   // a hover border, so they advertised a click target that did nothing.
   const stats = el('div', { class: 'stat-cards' },
@@ -78,21 +87,18 @@ export function render(container) {
   function refreshClock() {
     const cal = w.calendar || {};
     const today = cal.todayDate;
+    const weekday = weekdayName(today, cal);
     const dateText = formatDate(today, cal, w.era) || cal.today || '';
-    const upcoming = ents
-      .filter((entry) => isRecurring(entry.date))
-      .map((entry) => ({ entry, days: daysUntilAnnual(today, entry.date, cal) }))
-      .filter((x) => Number.isFinite(x.days))
-      .sort((a, b) => a.days - b.days || compareNames(a.entry.name, b.entry.name))[0];
+    const moons = moonNotes(today, cal, { main: true }).map((m) => `${m.glyph} ${m.text}`).join(' · ');
+    const next = comingUp(ents.filter((entry) => entry.date).sort((a, b) => compareNames(a.name, b.name)), today, cal, (entry) => entry.date)
+      .filter((x) => x.days <= 400).slice(0, 4);
     clockWrap.innerHTML = '';
     clockWrap.append(el('div', { class: 'row', style: 'align-items:center' },
       el('div', { style: 'flex:1;min-width:0' },
-        el('div', {}, dateText ? ['Today is ', el('strong', {}, dateText)] : el('span', { class: 'muted' }, 'Today is not set yet.')),
-        upcoming ? el('div', { class: 'muted small', style: 'margin-top:4px' },
-          el('a', { href: `#/e/${upcoming.entry.id}` }, upcoming.entry.name),
-          upcoming.days === 0 ? ' is today' : ` in ${upcoming.days} day${upcoming.days === 1 ? '' : 's'}`)
-          : el('div', { class: 'muted small', style: 'margin-top:4px' },
-            'Recurring events appear here as the next holiday.')),
+        el('div', {}, dateText ? ['Today is ', el('strong', {}, `${weekday ? `${weekday}, ` : ''}${dateText}`), moons ? el('span', { class: 'muted small' }, ` ${moons}`) : null] : el('span', { class: 'muted' }, 'Today is not set yet.')),
+        next.length ? next.map(({ item, days }) => el('div', { class: 'muted small', style: 'margin-top:4px' },
+          el('a', { href: `#/e/${encodeURIComponent(item.id)}` }, item.name), item.gmOnly ? ' 🔒' : '', days ? ` ${awayText(days)}` : ' is today'))
+          : el('div', { class: 'muted small', style: 'margin-top:4px' }, 'Holidays and dated entries still to come appear here.')),
       state.gm ? el('button', {
         class: 'primary small', disabled: !advanceDate(today, cal, 0),
         title: today ? 'Move the structured campaign date forward one day' : 'Set a structured date in Calendar first',
@@ -110,13 +116,13 @@ export function render(container) {
   refreshClock();
 
   const quickName = el('input', { placeholder: 'New entry name…', style: 'flex:1' });
-  const quickStyle = el('select', { title: 'Kind of name to roll' },
-    [['person', 'person'], ['settlement', 'settlement'], ['tavern', 'tavern'], ['ward', 'ward'],
-      ['nation', 'nation'], ['region', 'region'], ['landmark', 'landmark']]
-      .map(([value, label]) => el('option', { value }, label)));
+  const quickStyle = el('select', { title: 'Kind of name to roll' });
   const quickType = el('select', {},
     Object.entries(types()).map(([key, t]) => el('option', { value: key }, t.label)));
-  const syncQuickStyle = () => { quickStyle.value = nameStyleForType(quickType.value); };
+  const syncQuickStyle = () => {
+    quickStyle.replaceChildren(...nameStyles(worldPeriod()).map(([value, label]) => el('option', { value }, label)));
+    quickStyle.value = nameStyleForType(quickType.value, worldPeriod());
+  };
   quickType.addEventListener('change', syncQuickStyle);
   syncQuickStyle();
   const quickCreate = async () => {
@@ -179,6 +185,7 @@ export function render(container) {
     el('h3', {}, '📅 Campaign clock'),
     clockWrap);
 
+  const worldId = state.worldId, threads = threadsPanel({ current: () => state.worldId === worldId && page.isConnected });
   const page = el('div', { class: 'page' },
     el('div', { class: 'row' }, nameInput,
       state.gm ? el('button', {
@@ -189,7 +196,8 @@ export function render(container) {
       el('h3', {}, 'About this world'),
       desc,
       el('div', { class: 'row small', style: 'margin-top:8px' },
-        el('span', { class: 'muted' }, 'Era suffix for timeline years:'), eraInput)),
+        el('span', { class: 'muted' }, 'Era suffix for timeline years:'), eraInput,
+        el('label', { class: 'muted', title: 'Chooses which names and ideas the 🎲 buttons suggest. Nothing already made changes.' }, 'Names and ideas from: ', periodSelect))),
     el('div', { class: 'row', style: 'margin-top:18px' }, el('h3', {}, 'Categories'), el('span', { class: 'spacer' }),
       el('a', { href: '#/categories' }, state.gm ? 'Browse / add categories →' : 'Browse categories →')),
     stats,
@@ -218,6 +226,7 @@ export function render(container) {
             ? '👁 Every entry here is GM-only. Switch to GM view in the top bar to see them.'
             : ['Nothing here yet. Name your first entry above, or ',
                el('a', { href: '#/import' }, 'import notes you already have'), '.']),
+    ents.length ? threads.element : '',
     calendarCard,
     el('div', { class: 'card' },
       el('h3', {}, 'Your worlds'),

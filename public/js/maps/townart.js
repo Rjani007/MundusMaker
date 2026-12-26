@@ -66,7 +66,7 @@ export function renderPlannedTown(map,m,scale=1,wards=[],theme={terrain:'parchme
   if(m.wall){const {poly,gate}=m.wall;for(let i=0;i<poly.length;i++){const j=(i+1)%poly.length;if(gate[i]||gate[j])continue;const a=poly[i],b=poly[j];ctx.strokeStyle='rgba(72,66,48,.2)';ctx.lineWidth=8;path(ctx,[a.map(v=>v+2),b.map(v=>v+2)]);ctx.stroke();ctx.strokeStyle='#7f7f69';ctx.lineWidth=6;path(ctx,[a,b]);ctx.stroke();ctx.strokeStyle='#d1cdb1';ctx.lineWidth=3;ctx.stroke();}
     for(let i=0;i<poly.length;i+=5){if(gate[i])continue;ctx.fillStyle='#c6c2a6';ctx.strokeStyle='#7f7f69';ctx.lineWidth=1.5;ctx.beginPath();ctx.arc(...poly[i],4,0,TAU);ctx.fill();ctx.stroke();}}
   if(p.labels!==false)drawMapLabels(ctx,[
-    ...m.buildings.filter(b=>b.landmark).map(b=>({text:b.landmark,x:b.x,y:b.y,size:10,priority:8})),
+    ...m.buildings.filter(b=>b.landmark).map(b=>({text:b.label||b.landmark,x:b.x,y:b.y,size:10,priority:8})),
     {text:m.plazaLabel||'Market Square',x:m.plaza.x,y:m.plaza.y,size:11,italic:true,priority:9},
     ...(map.params?.wards?wards.map((ward,i)=>({text:(map.wardNames?.[i]||ward.name).toUpperCase(),x:ward.cx,y:ward.cy,size:12,center:true,italic:true,priority:4})):[]),
   ],W,H,[{x:18,y:14,w:235,h:43}]);

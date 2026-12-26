@@ -3,6 +3,7 @@
 
 import { api } from './api.js';
 import { slugify, uid, readSetting, writeSetting } from './util.js';
+import { periodOf } from './period.js';
 
 export const state = {
   worlds: [],       // [{id, name, description, entities}]
@@ -62,6 +63,7 @@ export async function loadAll(worldId = state.worldId) {
       // 0.14: spells imported from the compendium library file here
       spell: { label: 'Spell', plural: 'Spells', color: '#9b59d0', fields: ['Level', 'School', 'Casting time', 'Range', 'Duration', 'Classes'] },
       handout: { label: 'Handout', plural: 'Handouts', color: '#bbaa78', fields: ['Kind', 'Found at'] },
+      quest: { label: 'Quest', plural: 'Quests', color: '#8fb33f', fields: ['Status', 'Given by', 'Where', 'Reward'] },
     };
     let addedTypes = false;
     for (const [key, def] of Object.entries(builtins)) {
@@ -104,6 +106,9 @@ export function visibleEntities() {
   const all = [...state.entities.values()];
   return state.gm ? all : all.filter((e) => !e.gmOnly);
 }
+
+/** When the active world is set (period.js): the GM's choice, else a guess from its sheets. */
+export const worldPeriod = () => periodOf(state.world, state.entities.values());
 
 export function getEntity(id) {
   return state.entities.get(id) || null;
@@ -288,6 +293,11 @@ const BUILTIN_TEMPLATES = {
     { kind: 'heading', text: 'Description' }, { kind: 'text' },
     { kind: 'heading', text: 'Behavior' }, { kind: 'text' },
   ],
+  quest: [
+    { kind: 'text' },
+    { kind: 'heading', text: 'Steps' }, { kind: 'text' },
+    { kind: 'heading', text: 'The truth', secret: true }, { kind: 'text', secret: true },
+  ],
   session: [
     { kind: 'heading', text: 'Recap' }, { kind: 'text' },
     { kind: 'heading', text: 'Loose threads' }, { kind: 'text' },
@@ -309,7 +319,8 @@ export function newEntity(name, type) {
     type: typeKey,
     tags: [],
     gmOnly: false,
-    fields: {},
+    // a quest starts open, where this world's quests have a status at all
+    fields: typeKey === 'quest' && types().quest.fields?.includes('Status') ? { Status: 'Open' } : {},
     // { year?, month?, day?, special?, endYear?, recurs? } — puts the entity on
     // the timeline. `month` is a 1-based position in calendar.months; `special`
     // names an intercalary day instead (the two are mutually exclusive);

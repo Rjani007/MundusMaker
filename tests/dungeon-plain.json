@@ -1,0 +1,23 @@
+[
+  {"params":{},"seed":"old","level":0,"hash":"ef03dcc4fd22"},
+  {"params":{"cols":42,"rows":27,"rooms":9,"loops":0.25,"style":"rooms","levels":1,"generation":"legacy"},"seed":"gate","level":0,"hash":"819d2fb73290"},
+  {"params":{"cols":50,"rows":34,"rooms":12,"loops":0.5,"style":"rooms","levels":3,"generation":"legacy"},"seed":"gate","level":1,"hash":"94f8d80342e3"},
+  {"params":{"cols":42,"rows":27,"rooms":9,"loops":0.25,"style":"rooms","levels":1,"generation":"1.8"},"seed":"gate","level":0,"hash":"011a5e2c3850"},
+  {"params":{"cols":50,"rows":34,"rooms":12,"loops":0.5,"style":"rooms","levels":3,"generation":"1.8"},"seed":"gate","level":1,"hash":"d5ec92ea312e"},
+  {"params":{"cols":42,"rows":27,"rooms":9,"loops":0.25,"style":"caves","levels":1,"generation":"legacy"},"seed":"gate","level":0,"hash":"a63c09661c78"},
+  {"params":{"cols":50,"rows":34,"rooms":12,"loops":0.5,"style":"caves","levels":3,"generation":"legacy"},"seed":"gate","level":1,"hash":"e6ace246ce84"},
+  {"params":{"cols":42,"rows":27,"rooms":9,"loops":0.25,"style":"caves","levels":1,"generation":"1.8"},"seed":"gate","level":0,"hash":"38249fc94bce"},
+  {"params":{"cols":50,"rows":34,"rooms":12,"loops":0.5,"style":"caves","levels":3,"generation":"1.8"},"seed":"gate","level":1,"hash":"67833bb426df"},
+  {"params":{"cols":42,"rows":27,"rooms":9,"loops":0.25,"style":"crypt","levels":1,"generation":"legacy"},"seed":"gate","level":0,"hash":"046cf6c4caf3"},
+  {"params":{"cols":50,"rows":34,"rooms":12,"loops":0.5,"style":"crypt","levels":3,"generation":"legacy"},"seed":"gate","level":1,"hash":"45bafff9e2b4"},
+  {"params":{"cols":42,"rows":27,"rooms":9,"loops":0.25,"style":"crypt","levels":1,"generation":"1.8"},"seed":"gate","level":0,"hash":"51b8f15f8c37"},
+  {"params":{"cols":50,"rows":34,"rooms":12,"loops":0.5,"style":"crypt","levels":3,"generation":"1.8"},"seed":"gate","level":1,"hash":"6b1547c436a6"},
+  {"params":{"cols":42,"rows":27,"rooms":9,"loops":0.25,"style":"mine","levels":1,"generation":"legacy"},"seed":"gate","level":0,"hash":"1812a00fe40a"},
+  {"params":{"cols":50,"rows":34,"rooms":12,"loops":0.5,"style":"mine","levels":3,"generation":"legacy"},"seed":"gate","level":1,"hash":"5e19249719bb"},
+  {"params":{"cols":42,"rows":27,"rooms":9,"loops":0.25,"style":"mine","levels":1,"generation":"1.8"},"seed":"gate","level":0,"hash":"b9828a056f9b"},
+  {"params":{"cols":50,"rows":34,"rooms":12,"loops":0.5,"style":"mine","levels":3,"generation":"1.8"},"seed":"gate","level":1,"hash":"fddbeb0f5434"},
+  {"params":{"cols":42,"rows":27,"rooms":9,"loops":0.25,"style":"sewer","levels":1,"generation":"legacy"},"seed":"gate","level":0,"hash":"5f7f07f0d7d1"},
+  {"params":{"cols":50,"rows":34,"rooms":12,"loops":0.5,"style":"sewer","levels":3,"generation":"legacy"},"seed":"gate","level":1,"hash":"acc49794d7cc"},
+  {"params":{"cols":42,"rows":27,"rooms":9,"loops":0.25,"style":"sewer","levels":1,"generation":"1.8"},"seed":"gate","level":0,"hash":"c1efacc2e912"},
+  {"params":{"cols":50,"rows":34,"rooms":12,"loops":0.5,"style":"sewer","levels":3,"generation":"1.8"},"seed":"gate","level":1,"hash":"68abe07fbfc6"}
+]

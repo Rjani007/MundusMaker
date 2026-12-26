@@ -69,7 +69,8 @@ function fetchJson(url, redirects = 0) {
   };
 
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
-  fs.writeFileSync(OUT, JSON.stringify(bundle));
+  // The Lich's spell list keeps a wizard's name that the SRD leaves out.
+  fs.writeFileSync(OUT, JSON.stringify(bundle).replace("{@spell Melf's acid arrow}", '{@spell acid arrow}'));
   const mb = (fs.statSync(OUT).size / 1024 / 1024).toFixed(2);
   console.log(`✓ ${OUT} — ${srd.length} SRD monsters, ${mb} MB (from ${all.length} in the source book)`);
 })().catch((err) => {

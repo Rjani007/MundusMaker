@@ -1,0 +1,28 @@
+{
+  "id": "the-wardens-errand",
+  "name": "The Wardens' Errand",
+  "type": "quest",
+  "tags": ["campaign", "smuggler"],
+  "gmOnly": false,
+  "fields": {
+    "Status": "In progress",
+    "Given by": "[[Warden-Commander Rhoswen Tal]]",
+    "Where": "[[Port Vellen]]",
+    "Reward": "A salvage license, with nobody's old one held against them"
+  },
+  "date": null,
+  "blocks": [
+    { "id": "b1", "kind": "text", "text": "The job Kass took without telling anyone. The [[The Tidewardens|Tidewardens]] want to know who brings goods up from the drowned quarter at night, and how they get past the harbor chain.", "secret": false },
+    { "id": "b2", "kind": "heading", "text": "Steps", "secret": false },
+    { "id": "b3", "kind": "text", "text": "- [x] Meet the wardens' clerk at the harbor chain\n- [ ] Find a boat that leaves without [[Dockmaster Hobb Merrin]]'s chalk mark\n- [ ] Follow it, and see where it lands\n- [ ] Decide what to tell the wardens", "secret": false },
+    { "id": "b4", "kind": "heading", "text": "The truth", "secret": true },
+    { "id": "b5", "kind": "text", "text": "Tal has known for years that it is [[Kestrel Vane]]. She wants to see whether the party would sell out somebody who has never cheated them. Handing over the name is how they fail.\n- [ ] Let [[One-Lantern Sef]] drop a hint if they get stuck", "secret": true }
+  ],
+  "relations": [
+    { "to": "warden-commander-rhoswen-tal", "label": "given by", "secret": false },
+    { "to": "kestrel-vane", "label": "is really about", "secret": true }
+  ],
+  "map": null,
+  "created": "2026-06-29T10:00:00.000Z",
+  "updated": "2026-06-29T10:00:00.000Z"
+}

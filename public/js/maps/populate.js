@@ -87,12 +87,53 @@ ROLE_TABLES.modern = {
   ],
 };
 
+// the 1920s (twenties.js) have today's kinds of district and other trades
+const oldPerson = (r) => nameFor(r, 'person-1920s');
+const oldLady = (r) => nameFor(r, 'person-1920s-f');
+const oldMan = (r) => nameFor(r, 'person-1920s-m');
+const oldFamily = (r) => oldPerson(r).split(' ').pop();
+const SPEAKEASIES = ['The Side Door', 'The Cellar Club', 'The Blind Canary', 'Number Nine', 'The Back Room', 'The Quiet Parrot'];
+ROLE_TABLES['1920s'] = {
+  downtown: [
+    ['editor', 'Newspaper editor', 'npc', oldPerson, 'Prints what the advertisers allow, and keeps the rest in a locked drawer.'],
+    ['speakeasy', 'Speakeasy', 'place', (r) => r.pick(SPEAKEASIES), 'Behind the barbershop. Knock twice and have a name ready.'],
+    ['lawyer', 'Lawyer', 'npc', oldPerson, 'Settles estates, including a few nobody has come to claim.'],
+    ['operator', 'Telephone operator', 'npc', oldLady, 'Connects every call in town and hears the first minute of most.'],
+  ],
+  residential: [
+    ['landlady', 'Boarding house landlady', 'npc', oldLady, 'Knows who pays, who comes in late and who never sleeps.'],
+    ['doctor', 'Family doctor', 'npc', oldPerson, 'Signs the death certificates, and has doubts about two of them.'],
+    ['grocery', 'Corner grocery', 'place', (r) => `${possessive(oldFamily(r))} Grocery`, 'Barrels, gossip and credit until Friday.'],
+  ],
+  suburban: [
+    ['widow', 'Wealthy widow', 'npc', oldLady, 'Holds sittings every Thursday. The table moves.'],
+    ['professor', 'Retired professor', 'npc', oldPerson, 'Came home early from the last expedition, and alone.'],
+    ['chauffeur', 'Chauffeur', 'npc', oldPerson, 'Drives the family where they ask and forgets where that was.'],
+  ],
+  industrial: [
+    ['foreman', 'Mill foreman', 'npc', oldMan, 'Runs the night shift a few hands short, and will not say why.'],
+    ['organizer', 'Union organizer', 'npc', oldPerson, 'Sleeps in a different house each night.'],
+    ['watchman', 'Night watchman', 'npc', oldMan, 'Walks the yard with a lantern and will not go near the old boiler house.'],
+  ],
+  civic: [
+    ['clerk', 'County clerk', 'npc', oldPerson, 'Keeps the deeds and the birth records, and knows which pages are missing.'],
+    ['sergeant', 'Police sergeant', 'npc', oldPerson, 'On good terms with the bootleggers and short with strangers.'],
+    ['librarian', 'Librarian', 'npc', oldPerson, 'Keeps the closed stacks closed.'],
+  ],
+  waterfront: [
+    ['dockboss', 'Dock foreman', 'npc', oldMan, 'Knows which crates are not on the manifest.'],
+    ['chandler', 'Ship chandler', 'place', (r) => `${oldFamily(r)} & Sons, Chandlers`, 'Rope, lamp oil and a back room that smells of rum.'],
+    ['skipper', 'Rum-running skipper', 'npc', oldPerson, 'Goes out past the limit on moonless nights.'],
+  ],
+};
+
 /** Register another era's table. */
 export function defineRoleTable(era, table) { ROLE_TABLES[era] = table; }
 
+const rolesOf = (model) => ROLE_TABLES[model.years || model.era || 'fantasy'];
 /** Towns whose model carries district uses can be populated. */
 export function canPopulate(model) {
-  return !!model && Array.isArray(model.districts) && model.districts.length > 0 && !!ROLE_TABLES[model.era || 'fantasy'];
+  return !!model && Array.isArray(model.districts) && model.districts.length > 0 && !!rolesOf(model);
 }
 
 /**
@@ -103,7 +144,7 @@ export function canPopulate(model) {
  */
 export function populateSuggestions(map, model, size, isFilled = () => false) {
   if (!canPopulate(model)) return [];
-  const table = ROLE_TABLES[model.era || 'fantasy'];
+  const table = rolesOf(model);
   const [W, H] = size;
   const out = [];
   for (const district of model.districts) {

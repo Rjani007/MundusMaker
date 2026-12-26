@@ -38,6 +38,15 @@ export function boxesHtml(max, used, path, label = '') {
   return out + '</span>';
 }
 
+/** A number with − and + beside it (hit points, sanity, luck…): one keyboard
+ *  stop, saved in place like the other tracks. */
+export function stepHtml(value, path, { max = 99, min = 0, label = '' } = {}) {
+  const v = Number(value) || 0, top = Math.max(v, Number(max) || 0);
+  const btn = (to, sign, what) => `<span class="track-box" data-value="${to}" title="${esc(`${what} ${label.toLowerCase()} by 1`)}">${sign}</span>`;
+  return `<span class="track step" data-track="${esc(path)}" data-mode="set"${attrsHtml(sliderAria({ label, value: v, max: top, min }))}>` +
+    `${btn(Math.max(min, v - 1), '−', 'Lower')}<strong class="step-v">${v}</strong>${btn(Math.min(top, v + 1), '+', 'Raise')}</span>`;
+}
+
 /** `label` and `title` are plain text: sheet values reach them unchecked. */
 export function rollBtn(payload, label, title) {
   return `<a href="#" class="sheet-roll" data-sheetroll='${esc(JSON.stringify(payload))}' title="${esc(title || 'Click to roll')}">${esc(label)}</a>`;
@@ -70,7 +79,10 @@ const d10 = () => 1 + Math.floor(Math.random() * 10);
 const d20 = () => 1 + Math.floor(Math.random() * 20);
 
 /** V5 pool: d10s, some replaced by hunger dice. 6+ succeeds, paired 10s crit. */
-export function rollPool(pool, hunger, label) {
+export function rollPool(pool, hunger, label) { toast(`🩸 ${label}: ${poolResult(pool, hunger).text}`, 6000); }
+
+/** A V5 pool as { successes, text }. With a `difficulty` the text says how it came out. */
+export function poolResult(pool, hunger, difficulty = 0) {
   pool = Math.max(1, pool | 0);
   const hungerDice = Math.min(Math.max(0, hunger | 0), pool);
   const normal = [], red = [];
@@ -83,15 +95,21 @@ export function rollPool(pool, hunger, label) {
   const crit = tens >= 2;
   const messy = crit && red.includes(10);
   const bestialRisk = red.includes(1);
-  const flags = [
+  const won = successes >= difficulty;
+  const flags = (difficulty > 0 ? [
+    won ? `${crit ? (messy ? 'MESSY CRITICAL' : 'critical win') : 'win'}, margin ${successes - difficulty}` : bestialRisk ? 'BESTIAL FAILURE' : successes ? `fails by ${difficulty - successes}` : 'total failure',
+  ] : [
     crit ? (messy ? 'MESSY CRITICAL' : 'critical') : '',
     bestialRisk ? 'hunger 1 — bestial failure if this roll fails' : '',
-  ].filter(Boolean).join(' · ');
-  toast(`🩸 ${label}: ${pool} dice${hungerDice ? ` (${hungerDice} hunger)` : ''} → [${normal.join(', ')}${hungerDice ? ` | 🩸 ${red.join(', ')}` : ''}] = ${successes} success${successes === 1 ? '' : 'es'}${flags ? ` — ${flags}` : ''}`, 6000);
+  ]).filter(Boolean).join(' · ');
+  return { successes, text: `${pool} ${pool === 1 ? 'die' : 'dice'}${hungerDice ? ` (${hungerDice} hunger)` : ''} → [${normal.join(', ')}${hungerDice ? ` | 🩸 ${red.join(', ')}` : ''}] = ${successes} success${successes === 1 ? '' : 'es'}${flags ? ` — ${flags}` : ''}` };
 }
 
 /** CoC percentile vs a target, with bonus/penalty tens dice. */
-export function rollPercentile(target, label, { bonus = 0, penalty = 0 } = {}) {
+export function rollPercentile(target, label, opts) { toast(`🎲 ${label}: ${percentileResult(target, opts).text}`, 6000); }
+
+/** A percentile roll as { value, text }. */
+export function percentileResult(target, { bonus = 0, penalty = 0 } = {}) {
   const net = (bonus | 0) - (penalty | 0);
   const units = Math.floor(Math.random() * 10); // 0-9
   const tensCount = 1 + Math.abs(net);
@@ -111,7 +129,7 @@ export function rollPercentile(target, label, { bonus = 0, penalty = 0 } = {}) {
       : value <= target ? 'Success' : 'Failure';
   }
   const diceNote = net ? ` (${Math.abs(net)} ${net > 0 ? 'bonus' : 'penalty'} ${Math.abs(net) === 1 ? 'die' : 'dice'}: tens ${tensRolls.map((t) => t * 10).join('/')})` : '';
-  toast(`🎲 ${label}: ${value}${Number.isFinite(target) && target > 0 ? ` vs ${target}` : ''}${diceNote}${band ? ` — ${band}` : ''}`, 6000);
+  return { value, text: `${value}${Number.isFinite(target) && target > 0 ? ` vs ${target}` : ''}${diceNote}${band ? ` — ${band}` : ''}` };
 }
 
 /** d20 check with modifier; mode 'adv' | 'dis' | undefined. */

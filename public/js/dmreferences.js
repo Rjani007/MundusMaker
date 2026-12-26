@@ -20,7 +20,8 @@ const dnd = (key, title, topic, description, text) => ref('dnd2024', key, title,
 const vampire = (key, title, topic, description, text, source) => ref('vtm5', key, title, topic, description, text, V5 + source, 'V5 Free Basic Rules');
 const cthulhu = (key, title, topic, description, text, source) => ref('coc7', key, title, topic, description, text, COC + source, 'Chaosium’s Call of Cthulhu rules');
 
-const conditions = [
+/** The fifteen conditions of the 2024 rules, also used by the encounter tracker. */
+export const conditions = [
   ['Blinded', 'Sight-dependent ability checks fail. Your attack rolls have Disadvantage; attacks against you have Advantage.'],
   ['Charmed', 'You cannot attack the charmer or target them with harmful abilities or magical effects. The charmer has Advantage on ability checks to interact socially with you. This does not grant control of your decisions.'],
   ['Deafened', 'You cannot hear; ability checks requiring hearing fail.'],

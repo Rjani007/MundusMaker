@@ -3,6 +3,16 @@
 
 import { mod, profBonus, passivePerception, fmtMod } from './sheets/dndrules.js';
 
+/** Levels of these D&D characters. One whose sheet doesn't say counts as the
+ *  party's typical level; [] when no sheet does. */
+export function sheetLevels(entities) {
+  const known = entities.filter(Boolean).map((e) => Math.floor(Number((e.blocks || []).find((b) => b.kind === 'sheet' && b.system === 'dnd2024')?.data?.klass?.level)) || 0);
+  const sure = known.filter((level) => level > 0);
+  if (!sure.length) return [];
+  const typical = Math.round(sure.reduce((a, b) => a + b, 0) / sure.length);
+  return known.map((level) => (level > 0 ? level : typical));
+}
+
 /** The first sheet on an entry and the stats that matter at the table. */
 export function partyStats(entity) {
   const block = (entity?.blocks || []).find((b) => b.kind === 'sheet' && b.data);
@@ -22,7 +32,7 @@ export function partyStats(entity) {
     const a = d.attributes || {};
     const left = (max, t = {}) => `${Math.max(0, max - (t.superficial || 0) - (t.aggravated || 0))}/${max}`;
     return { system: 'V5', stats: [
-      ['Hunger', d.hunger ?? 0],
+      ...(d.mortal ? [] : [['Hunger', d.hunger ?? 0]]),
       ['Health', left((a.stamina ?? 1) + 3, d.health)],
       ['Willpower', left((a.composure ?? 1) + (a.resolve ?? 1), d.willpower)],
       ['Humanity', d.humanity ?? 7],

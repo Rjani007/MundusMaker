@@ -39,6 +39,39 @@ export function defaults() {
   };
 }
 
+// ---------- mortals ----------
+
+/** The corebook's four quick templates for mortals: how many attributes and
+ *  skills sit at each rating (the rest of the attributes stay at `floor`). */
+export const MORTALS = {
+  weak: { label: 'Weak mortal', floor: 1, attributes: { 2: 2 }, skills: { 2: 3, 1: 5 } },
+  average: { label: 'Average mortal', floor: 1, attributes: { 3: 2, 2: 3 }, skills: { 3: 3, 2: 4, 1: 5 } },
+  gifted: { label: 'Gifted mortal', floor: 1, attributes: { 4: 1, 3: 2, 2: 2 }, skills: { 4: 2, 3: 4, 2: 4, 1: 4 } },
+  deadly: { label: 'Deadly mortal', floor: 2, attributes: { 5: 2, 4: 2, 3: 2 }, skills: { 5: 1, 4: 3, 3: 5, 2: 6 } },
+};
+
+/** What makes a sheet a mortal's: no clan, no generation, no Hunger. */
+export const MORTAL_FIELDS = { mortal: true, clan: '', generation: null, predatorType: '', sire: '', bloodPotency: 0, hunger: 0, disciplines: [] };
+
+/** A mortal's sheet from a template. `attributes` and `skills` name what matters
+ *  most, best first; everything else falls where the dice put it. */
+export function buildMortal({ grade = 'average', attributes = [], skills = [], concept = '' } = {}, rng = Math.random) {
+  const plan = MORTALS[grade] || MORTALS.average, d = { ...defaults(), ...MORTAL_FIELDS, concept };
+  const order = (first, all) => {
+    const rest = all.filter((x) => !first.includes(x));
+    for (let i = rest.length - 1; i > 0; i -= 1) { const j = Math.floor(rng() * (i + 1)); [rest[i], rest[j]] = [rest[j], rest[i]]; }
+    return [...first.filter((x) => all.includes(x)), ...rest];
+  };
+  const deal = (ratings, names, into) => {
+    const values = Object.entries(ratings).sort((a, b) => b[0] - a[0]).flatMap(([v, n]) => Array(n).fill(Number(v)));
+    values.forEach((v, i) => { into[names[i]] = v; });
+  };
+  d.attributes = Object.fromEntries(ALL_ATTRS.map((a) => [a, plan.floor]));
+  deal(plan.attributes, order(attributes, ALL_ATTRS), d.attributes);
+  deal(plan.skills, order(skills, ALL_SKILLS), d.skills);
+  return d;
+}
+
 export const healthMax = (d) => (d.attributes?.stamina ?? 1) + 3;
 export const willpowerMax = (d) => (d.attributes?.composure ?? 1) + (d.attributes?.resolve ?? 1);
 

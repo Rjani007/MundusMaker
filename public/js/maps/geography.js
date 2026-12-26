@@ -6,7 +6,7 @@ import { makeFbm, makeRng, clamp } from '../util.js';
 export const LANDFORMS = { continents: 'Continents & mountain chains', archipelago: 'Island archipelago', inlandsea: 'Inland sea', highlands: 'Highlands & valleys' };
 
 // A binary heap with deterministic tie breaks; shared by drainage and routes.
-function heap() {
+export function heap() {
   const a = [];
   const before = (x, y) => x.cost < y.cost || (x.cost === y.cost && x.id < y.id);
   return {
@@ -94,7 +94,10 @@ export function buildGeography(seed, params, gw = 480, gh = 300) {
   return {height, moisture, water, gw, gh, chains, generation:'1.8'};
 }
 
-export function drainage(model, count = 10) {
+/** Priority flood from the sea and the map's edge. Every cell learns which cell
+ * it drains to and how much land drains through it; `order` lists a cell after
+ * the one it drains to. */
+export function flood(model, wander = null) {
   const {height, water, gw, gh} = model, n = height.length;
   const filled = new Float64Array(n), parent = new Int32Array(n).fill(-1), seen = new Uint8Array(n), order = [], queue = heap();
   const start = i => { if (seen[i]) return; seen[i]=1; filled[i]=height[i]; queue.push(i,filled[i]); };
@@ -104,11 +107,17 @@ export function drainage(model, count = 10) {
     for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++) {
       const xx=x+dx, yy=y+dy; if ((!dx&&!dy)||xx<0||yy<0||xx>=gw||yy>=gh) continue;
       const j=yy*gw+xx; if(seen[j]) continue;
-      seen[j]=1; parent[j]=i; filled[j]=Math.max(height[j],filled[i]+.000001); queue.push(j,filled[j]);
+      seen[j]=1; parent[j]=i; filled[j]=Math.max(height[j],filled[i]+(wander?wander[j]:.000001)); queue.push(j,filled[j]);
     }
   }
   const accumulation = Float64Array.from(height, (h,i)=>h>=water ? .5+(model.moisture?.[i]??.5) : 0);
   for(let k=order.length-1;k>=0;k--) { const i=order[k]; if(parent[i]>=0) accumulation[parent[i]]+=accumulation[i]; }
+  return {order, filled, parent, accumulation};
+}
+
+export function drainage(model, count = 10) {
+  const {height, water, gw, gh} = model, n = height.length;
+  const {filled, parent, accumulation} = flood(model);
   const lakeMask = new Uint8Array(n), lakes=[];
   for(let i=0;i<n;i++) if(height[i]>=water && filled[i]-height[i]>.012) lakeMask[i]=1;
   const lakeSeen = new Uint8Array(n);

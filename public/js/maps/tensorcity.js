@@ -32,7 +32,8 @@
 // shore bands, which modernart.js draws only when they are present.
 
 import { makeRng, makeFbm, clamp } from '../util.js';
-import { landmarkNames, TREES, SURNAMES, PLACE_WORDS, LOCAL_SUFFIX } from './moderntown.js';
+import { landmarkNames, runs, TREES, SURNAMES, PLACE_WORDS, LOCAL_SUFFIX } from './moderntown.js';
+import { inTwenties, landmarkNamer, OLD_LANDMARKS, OLD_LEVELS, oldStreetNames, oldDistrictNames, oldParkName } from './twenties.js';
 
 const W = 900, H = 640, TAU = Math.PI * 2;
 const LAND = 0, SEA = 1, RIVER = 2;
@@ -508,6 +509,7 @@ export function buildTensorCity(map) {
   const size = clamp(Math.round(Number(p.size) || 2), 1, 5);
   const density = clamp(Number(p.density) || 1, 0.4, 1.6);
   const R = [0, 130, 175, 230, 290, 350][size];
+  const old = inTwenties(map.params); // a century ago: the same streets, twenties.js for the rest
   const water = makeWater(seed, p, size);
 
   // downtown sits on dry land near the middle, a little back from the water
@@ -915,6 +917,9 @@ export function buildTensorCity(map) {
     if (!b || b.park || ell(b.cx, b.cy) > 1.35 || parks.some((q) => Math.hypot(q.cx - b.cx, q.cy - b.cy) < 120)) continue;
     b.park = 'park'; parks.push(b);
   }
+  // the outermost small park of the 1920s is the burying ground
+  const yard = old && parks.filter((b) => b.park === 'park').sort((a, b) => ell(b.cx, b.cy) - ell(a.cx, a.cy))[0];
+  if (yard) yard.park = 'cemetery';
 
   // ---------- lots and buildings ----------
   // dead-end streets were pruned from the block graph, so a block can still
@@ -987,9 +992,20 @@ export function buildTensorCity(map) {
     ['warehouse', 2, 'industrial', (c) => c.use === 'industrial', (c) => distRail(c.building.x, c.building.y) + civic.range(0, 6)],
   ];
   const taken = [];
-  for (const [kind, minSize, use, ok, score] of KINDS) {
-    const name = landmarkNames[kind](placeNames); // drawn for every kind, so names never shift
-    if (size < minSize) continue;
+  const toWater = (c) => water.distTo(c.building.x, c.building.y), toRail = (c) => distRail(c.building.x, c.building.y);
+  const oldKinds = () => OLD_LANDMARKS.map(([kind, from, to, use, w, h, at]) => {
+    if (kind === 'station') return [kind, from, use, (c) => !!station && near(c, station.x, station.y) < 70, (c) => near(c, station.x, station.y), to];
+    if (kind === 'cemetery') return [kind, from, use, (c) => !!yard && near(c, yard.cx, yard.cy) < 60, (c) => near(c, yard.cx, yard.cy), to];
+    const { e, want = 0, roads: need } = at;
+    return [kind, from, use, (c) => c.ell >= e[0] && c.ell <= e[1] && (at.near !== 'water' || toWater(c) < 30) && (at.near !== 'rail' || toRail(c) < 90) && (!need || need.some((cls) => c.touches[cls])),
+      // the right distance out, a lot of about its size, and room for its name
+      (c) => Math.abs(Math.log(c.area / (w * h))) * 0.2 + civic.range(0, 0.05) + taken.reduce((s, t) => s + Math.max(0, 1 - Math.hypot(t.x - c.building.x, (t.y - c.building.y) * 1.6) / 95), 0) * 0.4
+        + (at.near === 'water' ? toWater(c) / 40 + c.ell * 0.3 : at.near === 'rail' ? toRail(c) / 90 : Math.abs(c.ell - want) + (at.near === 'station' && station ? near(c, station.x, station.y) / 250 : 0)), to];
+  });
+  const nameKind = old ? landmarkNamer(placeNames, size) : (kind) => landmarkNames[kind](placeNames);
+  for (const [kind, minSize, use, ok, score, maxSize = 5] of old ? oldKinds() : KINDS) {
+    const name = nameKind(kind); // drawn for every kind, so names never shift
+    if (size < minSize || size > maxSize) continue;
     if (kind === 'marina' && !water.sea && !water.river) continue;
     let best = null, bs = Infinity;
     for (const c of candidates) {
@@ -1043,7 +1059,7 @@ export function buildTensorCity(map) {
   const clearOfRoads = (r, [x, y]) => roads.every((o) => o === r || o.pts.every(([px, py]) => (px - x) ** 2 + (py - y) ** 2 > 144))
     && !railStore.near(x, y, 12);
   for (const r of roads) {
-    if (r.cls !== 'local' || !r.dead) continue;
+    if (old || r.cls !== 'local' || !r.dead) continue;
     for (const end of r.dead) {
       const q = end ? r.pts[r.pts.length - 1] : r.pts[0];
       if (ell(q[0], q[1]) > 0.9 && water.distTo(q[0], q[1]) > 20 && clearOfRoads(r, q)) culdesacs.push({ x: q[0], y: q[1] });
@@ -1060,16 +1076,22 @@ export function buildTensorCity(map) {
   // every stretch of one shore road shares one name (and one GM rename)
   const shoreNames = makeRng(`${seed}:metro:names:shore`);
   const bankA = shoreNames.int(0, RIVER_ROADS.length - 1), bankB = (bankA + 1 + shoreNames.int(0, RIVER_ROADS.length - 2)) % RIVER_ROADS.length;
-  const shoreName = { sea: shoreNames.pick(SEA_ROADS), 'river-a': RIVER_ROADS[bankA], 'river-b': RIVER_ROADS[bankB] }, shoreIndex = {};
+  const shoreName = old ? {} : { sea: shoreNames.pick(SEA_ROADS), 'river-a': RIVER_ROADS[bankA], 'river-b': RIVER_ROADS[bankB] }, shoreIndex = {};
+  const oldStreet = old && oldStreetNames(streetNames, size);
   for (const road of roads) {
     let name = null;
     const len = pathLength(road.pts);
     if (road.shore) {
+      shoreName[road.shore] ??= oldStreet('shore');
       if (shoreIndex[road.shore] === undefined) { shoreIndex[road.shore] = streets.length; streets.push(shoreName[road.shore]); }
       road.name = shoreName[road.shore]; road.nameIndex = shoreIndex[road.shore];
       continue;
     }
-    if (road === main) name = 'Main Street';
+    if (old) {
+      if (road === main) name = oldStreet('main');
+      else if (road.cls === 'arterial') name = oldStreet('avenue');
+      else if (road.cls === 'collector' ? len > 90 : len > 130 && localIx++ % 2 === 0) name = oldStreet('along');
+    } else if (road === main) name = 'Main Street';
     else if (road.cls === 'arterial') name = `${takeFrom(people)} ${streetNames.pick(['Avenue', 'Boulevard', 'Avenue'])}`;
     else if (road.cls === 'collector' && len > 90) name = `${takeFrom(trees)} ${streetNames.pick(['Avenue', 'Street', 'Street'])}`;
     else if (road.cls === 'local' && len > 150 && localIx++ % 3 === 0) name = `${takeFrom(trees)} ${streetNames.pick(LOCAL_SUFFIX)}`;
@@ -1090,7 +1112,7 @@ export function buildTensorCity(map) {
   for (const park of parkModels) if (park.kind === 'big') Object.assign(park, parkFeatures(park.poly, featureRng));
   const districts = [];
   for (const use of ['downtown', 'residential', 'suburban', 'industrial', 'civic', 'parkland', 'waterfront']) {
-    const name = DISTRICT_NAMES[use](districtNames);
+    const name = (old ? oldDistrictNames : DISTRICT_NAMES)[use](districtNames);
     const mine = use === 'parkland' ? parkModels : buildings.filter((b) => b.use === use);
     if (mine.length < (use === 'civic' || use === 'parkland' ? 1 : 3)) continue;
     // label on one of the district's own buildings nearest its middle, so a
@@ -1101,7 +1123,10 @@ export function buildTensorCity(map) {
   }
   let bigIx = 0;
   parkModels.forEach((park, i) => {
-    if (park.kind === 'big') park.name = bigIx++ === 0 && size >= 3 ? 'Central Park' : `${takeFrom(people)} Park`;
+    if (old && park.kind !== 'big') { // its gatehouse is a landmark, and carries the name
+      if (park.kind === 'cemetery' && buildings.some((b) => b.landmarkKind === 'cemetery')) park.name = '';
+      else do park.name = park.kind === 'cemetery' ? 'Old Burying Ground' : oldParkName(streetNames, park.kind === 'square'); while (parkModels.some((other, j) => j < i && other.name === park.name));
+    } else if (park.kind === 'big') park.name = bigIx++ === 0 && size >= 3 ? 'Central Park' : `${takeFrom(people)} Park`;
     else park.name = i === 0 && park.kind === 'square' ? `${takeFrom(people)} Square` : `${takeFrom(trees)} Park`;
   });
 
@@ -1113,7 +1138,8 @@ export function buildTensorCity(map) {
   for (const b of buildings) {
     const e = ell(b.x, b.y), r = heightRng();
     let levels;
-    if (b.landmarkKind) levels = LANDMARK_LEVELS[b.landmarkKind] || 2;
+    if (b.landmarkKind) levels = (old ? OLD_LEVELS : LANDMARK_LEVELS)[b.landmarkKind] || 2;
+    else if (old) levels = b.use === 'downtown' ? 2 + Math.round((2 + size * 3 * Math.pow(1 - clamp(e / 0.5, 0, 1), 1.6)) * (0.4 + r * r)) : b.use === 'suburban' ? 1 + (r < 0.5 ? 1 : 0) : 2 + Math.floor(r * 3);
     else if (b.use === 'downtown') levels = Math.round((5 + 40 * Math.pow(1 - clamp(e / 0.5, 0, 1), 1.3)) * (0.5 + r * r)) + 2;
     else if (b.use === 'residential') levels = 2 + Math.floor(r * (e < 0.7 ? 6 : 3));
     else if (b.use === 'waterfront') levels = 2 + Math.floor(r * 5);
@@ -1135,7 +1161,22 @@ export function buildTensorCity(map) {
     blocks: blocks.filter((b) => !b.park).map((b) => ({ poly: b.poly, use: b.use })),
     // how wide the strips the shore roads leave along the water are
     shoreBands: { sea: SEA_DRIVE - 4, river: RIVER_DRIVE - 3 },
+    ...(old ? { years: '1920s', woods: woodlots(), tram: size < 2 ? [] : [main, ...roads.filter((r) => r.cls === 'arterial' && r !== main).sort((a, b) => toCenter(a) - toCenter(b))]
+      .filter(Boolean).slice(0, size > 3 ? 3 : 2).flatMap((r) => runs(r.pts, (x, y) => ell(x, y) <= 1.15)) } : {}),
   };
+  /** Stands of trees on the open land around a city of the 1920s. */
+  function woodlots() {
+    const rng = makeRng(`${seed}:metro:country`), out = [];
+    for (const b of blocks) {
+      if (b.use !== 'rural') continue;
+      const xs = b.poly.map((q) => q[0]), ys = b.poly.map((q) => q[1]);
+      for (let k = 0, n = Math.min(40, Math.ceil(b.area / 1500)); k < n; k++) {
+        const x = rng.range(Math.min(...xs), Math.max(...xs)), y = rng.range(Math.min(...ys), Math.max(...ys)), r = rng.range(9, 24);
+        if (out.length < 40 && pointIn(x, y, b.poly) && [0, 1, 2, 3, 4, 5, 6, 7].every((i) => pointIn(x + Math.cos(i * TAU / 8) * (r + 5), y + Math.sin(i * TAU / 8) * (r + 5), b.poly)) && !out.some((o) => Math.hypot(o.x - x, o.y - y) < o.r + r + 8)) out.push({ x, y, r });
+      }
+    }
+    return out;
+  }
 }
 
 /** A big park's pond and footpaths. The pond is a lobed blob kept well

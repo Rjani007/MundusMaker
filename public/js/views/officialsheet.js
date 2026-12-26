@@ -13,8 +13,9 @@ import { SHEET_SYSTEMS } from '../sheets/sheetcore.js';
 import { withSkillBases } from '../sheets/cocskills.js';
 import { readPdf, readForm, fillForm } from '../sheets/pdfform.js';
 import { TEMPLATES, planFill, recognize } from '../sheets/officialsheets.js';
-import { FAMILIAR_SYSTEMS } from '../sheets/familiar.js';
+import { FAMILIAR_SYSTEMS, fitsFamiliar } from '../sheets/familiar.js';
 import { buildCharacterPdf } from '../pdf.js';
+import { mdToPlain } from '../markdown.js';
 import { state } from '../state.js';
 
 const TYPE_LABEL = { text: 'Text', checkbox: 'Tick box', radio: 'Choice', choice: 'List', pushbutton: 'Box' };
@@ -30,6 +31,19 @@ async function sheetData(block) {
   // Call of Cthulhu sheets list every skill with its base, as the app does
   const catalog = await SHEET_SYSTEMS.coc7.loadData();
   return withSkillBases(block.data || {}, catalog);
+}
+
+/** The entry's own 🔒 text, for the sheet of the one player who plays them. */
+function secretText(entity) {
+  if (!state.gm) return '';
+  return (entity.blocks || []).filter((b) => b.secret && ['text', 'heading', 'quote'].includes(b.kind)).map((b) => mdToPlain(b.text).trim()).filter(Boolean).join('\n\n');
+}
+
+/** Sheet data with that text added where the game's sheet keeps a life story. */
+function withSecret(system, data, text) {
+  const add = (own) => [own, text].filter((t) => String(t || '').trim()).join('\n\n');
+  if (system === 'coc7') return { ...data, backstory: { ...(data.backstory || {}), story: add(data.backstory?.story) } };
+  return system === 'vtm5' ? { ...data, history: add(data.history) } : { ...data, backstory: add(data.backstory) };
 }
 
 /** Open the dialog for one sheet block of `entity`. */
@@ -78,7 +92,7 @@ export function openOfficialSheet({ entity, block }) {
     // A game whose publisher sheet MundusMaker cannot fetch (V5: Renegade hands
     // it out through a store checkout) gets MundusMaker's own sheet laid out
     // like it instead: the Familiar layout, measured from the publisher's sheet.
-    const lookalike = !downloadable && FAMILIAR_SYSTEMS.includes(system);
+    const lookalike = !downloadable && FAMILIAR_SYSTEMS.includes(system) && fitsFamiliar(system, block.data);
     const lookBtn = el('button', { class: rows.length ? 'small' : 'small primary', onclick: () => downloadLookalike(lookBtn) }, '⬇ Download it filled');
     const pages = lookalike ? [el('div', { class: 'hist-row' },
       el('div', { style: 'flex:1;min-width:0' }, el('strong', {}, `MundusMaker’s ${SHEET_SYSTEMS[system]?.label || ''} sheet, laid out like the official one`),
@@ -148,7 +162,10 @@ export function openOfficialSheet({ entity, block }) {
       return;
     }
     const choices = { ...(meta.choices || {}) };
-    let plan = planFill(system, data, entity.name, form, choices);
+    const secret = secretText(entity);
+    let tellPlayer = false; // off every time: putting a secret on paper is a decision for each copy
+    const current = () => (tellPlayer ? withSecret(system, data, secret) : data);
+    let plan = planFill(system, current(), entity.name, form, choices);
     const summary = el('div', {});
     const table = el('div', { class: 'official-fields' });
     let saveTimer;
@@ -169,6 +186,10 @@ export function openOfficialSheet({ entity, block }) {
       summary.replaceChildren(
         el('div', { class: 'notice' }, plan.template ? ['Recognised: ', el('strong', {}, plan.template.label), '. '] : ['Not a sheet MundusMaker knows field by field, so its fields were matched by name. Check them below. '],
           `${filled} of ${plan.rows.length} fields get a value from ${entity.name || 'this character'}.`),
+        plan.tight.length ? el('div', { class: 'notice warn' }, `Too long for the sheet, so the end is cut off: ${plan.tight.join(', ')}. Shorten the text, or keep the rest on a page of your own.`) : '',
+        secret ? el('label', { class: 'small', style: 'display:flex;gap:8px;align-items:flex-start;margin-top:10px' },
+          el('input', { type: 'checkbox', checked: tellPlayer, onchange: (ev) => { tellPlayer = ev.target.checked; plan = planFill(system, current(), entity.name, form, choices); drawSummary(); drawRows(); } }),
+          el('span', {}, `🔒 Include ${entity.name || 'this character'}’s secret text. `, el('span', { class: 'muted' }, 'Only for the sheet of the player who plays them: everything in the entry’s 🔒 text blocks is printed on it.'))) : '',
         el('div', { class: 'row', style: 'margin:10px 0;gap:8px;flex-wrap:wrap' },
           el('button', { class: 'primary', onclick: () => download() }, '⬇ Download filled sheet'),
           el('button', { class: 'ghost', onclick: () => showList() }, 'Other sheets…')));
@@ -184,7 +205,7 @@ export function openOfficialSheet({ entity, block }) {
       table.replaceChildren(...list.slice(0, 400).map((r) => {
         const select = el('select', { 'aria-label': `Value for field ${r.field}`, onchange: () => {
           choices[r.field] = select.value;
-          plan = planFill(system, data, entity.name, form, choices);
+          plan = planFill(system, current(), entity.name, form, choices);
           saveChoices(); drawSummary(); drawRows();
         } }, el('option', { value: r.key, selected: true }, r.key ? r.label : '— leave blank —'));
         select.addEventListener('focus', () => { if (select.options.length < 3) select.replaceChildren(...keyOptions(r.key)); }, { once: true });
@@ -198,8 +219,9 @@ export function openOfficialSheet({ entity, block }) {
       try {
         const doc = await readPdf(bytes);
         const fresh = await readForm(doc);
-        const { bytes: out } = await fillForm(doc, fresh, planFill(system, data, entity.name, fresh, choices).fill);
-        downloadBlob(new Blob([out], { type: 'application/pdf' }), `${slugify(entity.name || 'character')}-${slugify(meta.label).slice(0, 40)}.pdf`);
+        const { fill, layout } = planFill(system, current(), entity.name, fresh, choices);
+        const { bytes: out } = await fillForm(doc, fresh, fill, layout);
+        downloadBlob(new Blob([out], { type: 'application/pdf' }), `${slugify(entity.name || 'character')}-${slugify(meta.label).slice(0, 40)}${tellPlayer ? '-with-secret' : ''}.pdf`);
       } catch (err) { toast(`Could not fill the sheet: ${err.message}`); }
     }
     drawSummary();

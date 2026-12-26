@@ -41,7 +41,10 @@ test('Call of Cthulhu sheets show stored values as text', async () => {
   Object.assign(d, {
     characteristics: { ...d.characteristics, STR: P },
     skills: [{ name: 'Spot Hidden', value: P, improve: true }],
-    weapons: [{ name: 'Knife', skill: P, damage: '1d4' }],
+    weapons: [{ name: P, skill: P, skillName: P, damage: P, range: P, attacks: P, ammo: P, malf: P }],
+    player: P, sex: P, residence: P, birthplace: P, ownLanguage: P, era: P, age: P, occupation: { name: P },
+    cash: P, spendingLevel: P, assets: P, gear: [{ name: P }, P], fellows: [P], notes: P, majorWound: P,
+    backstory: Object.fromEntries(['description', 'traits', 'tomes', 'encounters', 'story'].map((k) => [k, P])), keyConnection: 'traits',
     hp: { current: P, max: P }, mp: { current: P, max: P },
     luck: P, dodge: P, build: P, move: P,
     san: { current: P, start: P, max: P },

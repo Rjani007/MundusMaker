@@ -1,10 +1,14 @@
-import { el, uid, toast, rollDice, compareNames } from '../util.js';
+import { el, uid, toast, compareNames } from '../util.js';
 import { partyPanel } from '../party.js';
 import { state, getEntity, visibleEntities, typeOf, newEntity, saveEntity, scheduleSave, scheduleWorldSave } from '../state.js';
-import { mdToHtml } from '../render.js';
+import { mdToHtml, mdInline, mdHeading, tickBox } from '../render.js';
 import { statblockHtml } from '../statblock.js';
-import { randomTableHtml, rollRandomTable } from '../randomtable.js';
+import { randomTableHtml, rollTable, tableFinder, tableResultHtml } from '../randomtable.js';
 import { referenceBrowser } from './referencebrowser.js';
+import { ideasPanel } from '../ideaspanel.js';
+import { diceBox } from '../dicebox.js';
+import { threadsPanel } from '../threadspanel.js';
+import { mainSystem } from '../period.js';
 
 export function render(container) {
   if (!state.gm) {
@@ -50,10 +54,14 @@ export function render(container) {
     const body = el('div', { class: 'block-content' });
     if (['text', 'heading', 'quote'].includes(block.kind)) {
       if (!block.text?.trim()) return null;
-      if (block.kind === 'heading') body.append(el('h3', {}, block.text));
+      if (block.kind === 'heading') body.innerHTML = mdHeading(block.text);
       else {
         const text = el(block.kind === 'quote' ? 'blockquote' : 'div', {});
-        text.innerHTML = mdToHtml(block.text);
+        text.innerHTML = mdToHtml(block.text, { tick: true });
+        text.addEventListener('click', (ev) => {
+          const ticked = current() && getEntity(entity.id) === entity ? tickBox(block.text, ev.target) : null;
+          if (ticked != null) { block.text = ticked; scheduleSave(entity); threads.refresh(); }
+        });
         body.append(text);
       }
       const edit = el('button', { type: 'button', class: 'ghost small dm-edit', 'aria-label': `Edit ${block.kind} in ${entity.name}`, onclick: () => {
@@ -63,18 +71,17 @@ export function render(container) {
           block.text = input.value; scheduleSave(entity);
         } });
         input.value = block.text || '';
-        wrap.replaceChildren(input, el('button', { type: 'button', class: 'small', onclick: () => { if (current()) refreshCards(); } }, 'Done'));
+        wrap.replaceChildren(input, el('button', { type: 'button', class: 'small', onclick: () => { if (current()) { refreshCards(); threads.refresh(); } } }, 'Done'));
         input.focus();
       } }, 'Edit text');
       wrap.append(body, edit);
     } else if (block.kind === 'statblock') {
       body.innerHTML = statblockHtml(block.stat, entity.name); wrap.append(body);
     } else if (block.kind === 'table') {
-      body.innerHTML = randomTableHtml(block.table);
+      body.innerHTML = randomTableHtml(block.table, { inline: mdInline });
       body.querySelector('[data-table-roll]')?.addEventListener('click', () => {
         if (!current()) return;
-        const result = rollRandomTable(block.table);
-        body.querySelector('[data-table-result]').textContent = result?.text || 'No enabled rows to roll.';
+        body.querySelector('[data-table-result]').innerHTML = tableResultHtml(rollTable(block.table, { find: tableFinder(visibleEntities(), { first: entity }) }), mdInline);
       });
       wrap.append(body);
     } else {
@@ -106,7 +113,7 @@ export function render(container) {
       const body = el('div', { class: 'dm-card-body', tabindex: 0, 'aria-label': `${name} reference` });
       if (entity) {
         const facts = Object.entries(entity.fields || {}).filter(([, v]) => v != null && String(v).trim());
-        if (facts.length) body.append(el('dl', { class: 'dm-facts' }, facts.map(([k, v]) => [el('dt', {}, k), el('dd', {}, String(v))])));
+        if (facts.length) body.append(el('dl', { class: 'dm-facts' }, facts.map(([k, v]) => { const dd = el('dd', {}); dd.innerHTML = mdInline(v); return [el('dt', {}, k), dd]; })));
         for (const block of entity.blocks || []) {
           const view = blockView(entity, block);
           if (view) body.append(view);
@@ -152,30 +159,20 @@ export function render(container) {
   el('div', { class: 'row' }, source, createButton, status),
   el('p', { class: 'muted small' }, '🔒 New references are GM-only Note entries. You can edit them here or open them from the sidebar.'));
 
-  const dice = el('input', { value: 'd20', 'aria-label': 'Dice expression', placeholder: '2d6+3' });
-  const result = el('output', { class: 'dm-dice-result', 'aria-live': 'polite' }, 'Ready to roll');
-  const roll = (notation = dice.value) => {
-    if (!current()) return;
-    dice.value = notation;
-    const value = rollDice(notation);
-    result.textContent = value ? `${notation}: ${value.total} · Kept ${value.kept.join(', ')}${value.dropped.length ? `; dropped ${value.dropped.join(', ')}` : ''}${value.mod ? `; modifier ${value.mod > 0 ? '+' : ''}${value.mod}` : ''}` : 'Try d20, 2d6+3, or 2d20kh1.';
-  };
+  const threads = threadsPanel({ current, changed: (entity) => { if (pins().includes(entity.id)) refreshCards(); } });
   page.append(el('div', { class: 'session-page-head' },
     el('div', {}, el('div', { class: 'session-eyebrow' }, '🔒 GM WORKSPACE'), el('h1', {}, 'DM Screen'),
       el('p', { class: 'muted' }, 'Rules, cheat sheets, notes, and statblocks for the session ahead.')),
     el('a', { href: '#/encounter' }, 'Open Encounter →')),
+    el('div', { class: 'dm-tools' }, ideasPanel({ current }).element, diceBox({ current, system: mainSystem(state.entities.values()) })),
     el('div', { class: 'card' }, el('h3', {}, 'Pin a reference'),
       readyRules.element,
       el('h4', {}, 'From your world'),
       el('div', { class: 'reference-picker' }, search, choices, pinButton),
       el('p', { class: 'muted small' }, 'Choose an entry from this world. Find more statblocks and spells in the ', el('a', { href: '#/library' }, 'Library'), '.')),
     partyPanel({ current }).element,
+    threads.element,
     el('div', { class: 'dm-section-head' }, el('h2', {}, 'On your screen'), count), cards,
-    el('div', { class: 'dm-bottom' },
-      el('details', { class: 'card dm-create' }, el('summary', {}, 'New reference or note'), form),
-      el('div', { class: 'card dm-dice' }, el('h3', {}, 'Quick dice'),
-        el('form', { class: 'row', onsubmit: (ev) => { ev.preventDefault(); roll(); } }, dice, el('button', { type: 'submit' }, 'Roll')),
-        el('div', { class: 'row' }, ['d20', '2d20kh1', '2d20kl1', '2d6'].map((notation) => el('button', { type: 'button', class: 'small ghost', onclick: () => roll(notation) }, notation))),
-        result, el('p', { class: 'muted small' }, 'kh1 keeps the highest die; kl1 keeps the lowest.'))));
+    el('details', { class: 'card dm-create' }, el('summary', {}, 'New reference or note'), form));
   container.append(page); refreshPicker(); refreshCards();
 }

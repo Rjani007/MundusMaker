@@ -755,19 +755,79 @@ function winAnsi(text) {
 }
 const helvWidth = (bytes, size) => bytes.reduce((n, b) => n + (HELV[b - 32] || 556), 0) * size / 1000;
 
-function wrapBytes(text, width, size) {
-  const lines = [];
-  for (const para of String(text).split(/\r\n|\r|\n/)) {
-    const words = para.split(' ');
-    let line = [];
-    for (const word of words) {
+/** Wrap text to a width: each line's bytes and where it starts in the text. */
+function wrapLines(text, width, size) {
+  const src = String(text), lines = [];
+  let at = 0;
+  for (const para of src.split(/(\r\n|\r|\n)/)) {
+    if (/^[\r\n]+$/.test(para)) { at += para.length; continue; }
+    let line = [], start = at, pos = at;
+    for (const word of para.split(' ')) {
       const wb = winAnsi(word), next = line.length ? [...line, 0x20, ...wb] : wb;
-      if (helvWidth(next, size) <= width || !line.length) { line = next; continue; }
-      lines.push(line); line = wb;
+      if (helvWidth(next, size) <= width || !line.length) line = next;
+      else { lines.push({ bytes: line, start }); line = wb; start = pos; }
+      pos += word.length + 1;
     }
-    lines.push(line);
+    lines.push({ bytes: line, start });
+    at += para.length;
   }
   return lines;
+}
+
+const TEXT_PAD = 2, LEAD = 1.15, SMALLEST = 5;
+
+/** The ways a multiline box can hold text, best first: the publisher's size,
+ *  then smaller. On a sheet with printed rules (`rule: { gap, first }`, points,
+ *  `first` measured down from the box's top) lines sit on the rules, one to a
+ *  gap, or two when there is more to say, so no rule runs through a line. */
+function* textFits(h, daSize, rule) {
+  if (rule) {
+    const gaps = Math.max(1, Math.floor((h - rule.first) / rule.gap) + 1);
+    for (const [per, from, to] of [[1, daSize || 11, 8], [2, rule.gap / 2 / LEAD, SMALLEST]]) {
+      const lead = rule.gap / per;
+      for (let size = Math.min(from, lead / LEAD); size >= to - 0.001; size -= 0.4) {
+        yield { size, rows: gaps * per, y: (i) => h - rule.first + size * 0.24 + lead * (per - 1 - i) };
+      }
+    }
+    return;
+  }
+  for (let size = daSize || 10; size >= SMALLEST - 0.001; size -= 0.25) {
+    const lead = size * LEAD;
+    yield { size, rows: Math.max(1, Math.floor((h - TEXT_PAD * 2) / lead + 0.05)), y: (i) => h - TEXT_PAD - size * 0.88 - i * lead };
+  }
+}
+
+/** Lay multiline text into a box. `fits` is false when some of it had to go. */
+export function layoutText(text, w, h, { size: daSize = 0, rule = null, most = Infinity } = {}) {
+  let best = null;
+  for (const way of textFits(h, daSize, rule)) {
+    if (way.size > most + 0.001) continue;
+    const lines = wrapLines(text, Math.max(1, w - TEXT_PAD * 2), way.size);
+    best = { ...way, lines, fits: lines.length <= way.rows };
+    if (best.fits) break;
+  }
+  return best;
+}
+
+/** Share one text over boxes that continue each other, at one size.
+ *  Returns { parts, size, fits }. */
+export function flowText(text, boxes, { size: daSize = 0, rule = null } = {}) {
+  const src = String(text);
+  let last = null;
+  for (const way of textFits(boxes[0].h, daSize, rule)) {
+    const parts = [];
+    let from = 0;
+    for (const [i, box] of boxes.entries()) {
+      const here = [...textFits(box.h, daSize, rule)].find((x) => Math.abs(x.size - way.size) < 0.001) || way;
+      const rest = src.slice(from), lines = wrapLines(rest, Math.max(1, box.w - TEXT_PAD * 2), way.size);
+      const cut = i < boxes.length - 1 && lines.length > here.rows ? lines[here.rows].start : rest.length;
+      parts.push(rest.slice(0, cut).replace(/\s+$/, ''));
+      from += cut;
+      if (i === boxes.length - 1) last = { parts, size: way.size, fits: lines.length <= here.rows };
+    }
+    if (last.fits) break;
+  }
+  return last;
 }
 
 function pdfLiteral(bytes) {
@@ -783,29 +843,25 @@ function pdfLiteral(bytes) {
 const fmt = (n) => { const v = Math.round(n * 1000) / 1000; return Object.is(v, -0) ? '0' : String(v); };
 
 /** The DA string's font size and colour operator ("/Helv 0 Tf 0 g"). */
-function parseDA(da) {
+export function parseDA(da) {
   const size = Number((String(da).match(/([\d.]+)\s+Tf/) || [])[1] || 0);
   const color = (String(da).match(/((?:[\d.]+\s+){1,4})(g|rg|k)\b/) || [])[0] || '0 g';
   return { size, color };
 }
 
 /** A text widget's normal appearance: Helvetica, sized and aligned as the field asks. */
-function textAppearance(field, widget, text) {
+function textAppearance(field, widget, text, layout = {}) {
   const w = widget.rect[2] - widget.rect[0], h = widget.rect[3] - widget.rect[1];
   const { size: daSize, color } = parseDA(field.da);
-  const pad = 2, avail = Math.max(1, w - pad * 2);
+  const pad = TEXT_PAD, avail = Math.max(1, w - pad * 2);
   let ops = '';
   if (field.multiline) {
-    let size = daSize || 10, lines = wrapBytes(text, avail, size);
-    while (!daSize && size > 4 && lines.length * size * 1.15 > h - pad * 2) { size -= 0.5; lines = wrapBytes(text, avail, size); }
-    const lead = size * 1.15;
-    let y = h - pad - size * 0.88;
-    for (const line of lines) {
-      if (y < -size) break;
-      const tw = helvWidth(line, size), x = field.q === 1 ? (w - tw) / 2 : field.q === 2 ? w - pad - tw : pad;
-      ops += `BT /MMHelv ${fmt(size)} Tf ${color} ${fmt(x)} ${fmt(y)} Td ${pdfLiteral(line)} Tj ET\n`;
-      y -= lead;
-    }
+    const { size, lines, y } = layoutText(text, w, h, { size: daSize, rule: layout.rule, most: layout.size });
+    lines.forEach(({ bytes }, i) => {
+      if (y(i) < -size) return;
+      const tw = helvWidth(bytes, size), x = field.q === 1 ? (w - tw) / 2 : field.q === 2 ? w - pad - tw : pad;
+      ops += `BT /MMHelv ${fmt(size)} Tf ${color} ${fmt(x)} ${fmt(y(i))} Td ${pdfLiteral(bytes)} Tj ET\n`;
+    });
   } else if (field.comb && field.maxLen) {
     const bytes = winAnsi(String(text).slice(0, field.maxLen)), cell = w / field.maxLen;
     const size = daSize || Math.min(12, h * 0.7);
@@ -903,8 +959,9 @@ function buildUpdate(doc, changed, added) {
  * `values` maps field name -> string (text and choice fields), or for
  * checkboxes true/false (or an on-state name); radio groups take the on-state
  * name of the button to select. Fields not in `values` are left as they are.
+ * `layouts` may say how a multiline field's text sits (`rule`, `size`).
  */
-export async function fillForm(doc, form, values) {
+export async function fillForm(doc, form, values, layouts = {}) {
   const changed = new Map(), added = new Map();
   let next = doc.size;
   const touch = async (ref) => { const o = await doc.resolve(ref); if (ref instanceof Ref && isDict(o)) changed.set(ref.num, o); return o; };
@@ -948,7 +1005,7 @@ export async function fillForm(doc, form, values) {
       const wd = await touch(w.ref);
       if (!wd || w.rotate) { wd?.delete('AP'); continue; } // rotated widgets: the viewer draws them
       const num = next++;
-      added.set(num, textAppearance(field, w, text));
+      added.set(num, textAppearance(field, w, text, layouts[field.name]));
       wd.set('AP', new Map([['N', new Ref(num, 0)]]));
     }
     filled++;

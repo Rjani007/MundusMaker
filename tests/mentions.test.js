@@ -31,6 +31,22 @@ test('existing links, aliases and images are left alone', async () => {
   assert.match(m.find(text).snippet, /Mara waved/);
 });
 
+test('a rename rewrites links in text, facts and tables, whatever the new name holds', async () => {
+  globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
+  const { planWikiRenames } = await load('render.js');
+  const make = () => ({ id: 'job', fields: { 'Given by': '[[Mara]]', Population: 40 }, blocks: [
+    { kind: 'text', text: 'Ask [[Mara]] or [[ mara |the captain]], not [[Maran]] or Mara.' }, { kind: 'table', table: { rows: [{ text: '[[Mara]] waves', weight: 1 }] } }, { kind: 'statblock' }] });
+  const other = make(), untouched = { id: 'quiet', blocks: [{ kind: 'text', text: 'Mara' }] };
+  const plan = planWikiRenames('Mara', 'Cash $& Carry $1', [other, untouched]), saved = [];
+  assert.deepEqual([plan.entries, plan.total], [1, 4]);
+  await plan.apply(async (e) => { saved.push(e.id); });
+  assert.deepEqual(saved, ['job']);
+  assert.equal(other.fields['Given by'], '[[Cash $& Carry $1]]'); assert.equal(other.fields.Population, 40);
+  assert.equal(other.blocks[0].text, 'Ask [[Cash $& Carry $1]] or [[Cash $& Carry $1|the captain]], not [[Maran]] or Mara.');
+  assert.equal(other.blocks[1].table.rows[0].text, '[[Cash $& Carry $1]] waves');
+  assert.equal(planWikiRenames('Mara', 'Mara', [make()]), null); assert.equal(planWikiRenames('Nobody', 'Somebody', [make()]), null);
+});
+
 test('the party panel reads each system’s sheet as it is now', async () => {
   const { partyStats } = await load('partycore.js');
   const dnd = { blocks: [{ kind: 'sheet', system: 'dnd2024', data: { klass: { level: 5 }, abilities: { dex: 14, wis: 12 }, skills: [{ key: 'Perception', prof: 'prof' }], ac: 15, hp: { current: 21, max: 27, temp: 3 }, spellcasting: { dc: 15 } } }] };

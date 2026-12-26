@@ -5,18 +5,22 @@
 
 import { state, types, typeOf } from './state.js';
 import { mdToPlain, formatWorldDate } from './render.js';
+import { textParts, lineToPlain } from './markdown.js';
+import { localAsset } from './handouts/handoutcore.js';
 import { isHistoric, formatYear } from './calendar.js';
 import { mapToJpeg, MAP_KINDS } from './maps/mapcore.js';
+import { mapReady } from './maps/pictures.js';
 import { hasKeys, resolveKeys, keyBlockIds, anchorFallbackLabel } from './maps/mapkeys.js';
 import { typeKeyOf, typeGroupsOf, printableBlocks, factKeys, visibleRelations, mapKeyRows, mapLevels, timelineGroups } from './projection.js';
 import { ABILITIES, abilityMod } from './statblock.js';
-import { computeEncounter } from './encounter.js';
+import { statText } from './stattext.js';
+import { computeEncounter, encounterMath } from './encounter.js';
 import { SHEET_SYSTEMS } from './sheets/sheetcore.js';
 import { tableRows } from './randomtable.js';
 import { api } from './api.js';
 import { writeSystemSheet } from './sheets/sheetpdf.js';
 import { withSkillBases } from './sheets/cocskills.js';
-import { writeFamiliarSheet, sheetLayoutFor } from './sheets/familiar.js';
+import { writeFamiliarSheet, sheetLayoutFor, fitsFamiliar } from './sheets/familiar.js';
 import { readSetting, compareNames } from './util.js';
 
 async function prepareSheet(block) {
@@ -98,6 +102,12 @@ export async function buildPdf(opts) {
     const img = await loadImageJpeg(api.assetUrl(state.worldId, e.image));
     if (img) portraits.set(e.id, img);
   }));
+  // and the pictures inside the text this edition prints, and no others
+  const pictures = new Map();
+  for (const e of ents) for (const b of printableBlocks(e, opts.gm)) if (b.kind === 'text' || b.kind === 'quote') {
+    for (const part of textParts(b.text)) if (part.image && localAsset(part.image.url, state.worldId)) pictures.set(part.image.url, null);
+  }
+  await Promise.all([...pictures.keys()].map(async (url) => pictures.set(url, await loadImageJpeg(url, 1100))));
 
   let y = M;
   const ensure = (h) => {
@@ -171,6 +181,73 @@ export async function buildPdf(opts) {
     writeLines(lines, size, style, color, opts2);
   }
 
+  // A block's text as written: paragraphs, then its pictures and tables where
+  // they stand. A picture that can't be loaded prints as its description.
+  function richText(text, size, style, color, opts2 = {}) {
+    textParts(text).forEach((part, i) => {
+      if (i) y += 4;
+      const image = part.image && pictures.get(part.image.url);
+      if (image) picture(image, part.image.alt, opts2);
+      else if (part.table) textTable(part.table, size - 1, color, opts2);
+      else {
+        const plain = part.image ? part.image.alt : mdToPlain(part.text).replace(/^\n+|\s+$/g, '');
+        if (plain.trim()) para(plain, size, style, color, opts2);
+      }
+    });
+  }
+
+  function wash(top, height, { bg, bar, indent = 0 }) {
+    if (bg) { doc.setFillColor(...bg); doc.rect(M - 8 + indent, top, CW + 16 - indent, height, 'F'); }
+    if (bar) { doc.setFillColor(...bar); doc.rect(M - 8 + indent, top, 3, height, 'F'); }
+  }
+
+  function picture(image, alt, opts2) {
+    const indent = opts2.indent || 0, k = Math.min((CW - indent) / image.width, 300 / image.height, 0.75);
+    const w = image.width * k, h = image.height * k;
+    ensure(h + 10);
+    const top = y - 9;
+    wash(top, h + 10, opts2);
+    doc.addImage(image.dataUrl, 'JPEG', M + indent, top + 4, w, h);
+    y = top + h + 20;
+  }
+
+  /** A table written in the text. Columns share the width by what they hold. */
+  function textTable({ head, rows }, size, color, opts2) {
+    const indent = opts2.indent || 0, width = CW - indent, pad = 5, lh = lineH(size), count = Math.max(...rows.map((r) => r.length));
+    const setFont = (bold) => { doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(size); };
+    const cell = (row, i) => pdfSafe(row[i] || '');
+    setFont(true);
+    const natural = Array.from({ length: count }, (_, i) => Math.max(24, ...rows.map((r) => doc.getTextWidth(cell(r, i)) + pad * 2 + 1)));
+    // narrow columns keep the width they need; the wide ones divide the rest
+    const cols = [...natural];
+    let over = cols.reduce((a, b) => a + b, 0) - width;
+    for (let i = 0; over > 0.5 && i < 20; i++) {
+      const fair = width / count, wide = cols.map((w, k) => (w > fair ? k : -1)).filter((k) => k >= 0), spare = wide.reduce((n, k) => n + cols[k] - fair, 0);
+      if (!spare) break;
+      for (const k of wide) cols[k] -= over * (cols[k] - fair) / spare;
+      over = cols.reduce((a, b) => a + b, 0) - width;
+    }
+    const total = cols.reduce((a, b) => a + b, 0);
+    rows.forEach((row, n) => {
+      const top0 = head && n === 0;
+      setFont(top0);
+      const lines = cols.map((w, i) => doc.splitTextToSize(cell(row, i), w - pad * 2));
+      const h = Math.max(...lines.map((l) => l.length)) * lh + 5;
+      ensure(h);
+      const top = y - size;
+      wash(top, h, opts2);
+      if (top0) { doc.setFillColor(228, 224, 238); doc.rect(M + indent, top, total, h, 'F'); }
+      doc.setDrawColor(196, 190, 210);
+      doc.setLineWidth(0.5);
+      let x = M + indent;
+      setFont(top0);
+      doc.setTextColor(...color);
+      cols.forEach((w, i) => { doc.rect(x, top, w, h); lines[i].forEach((ln, k) => doc.text(ln, x + pad, y + 2 + k * lh)); x += w; });
+      y += h;
+    });
+    y += 6;
+  }
+
   // Headings never end a page alone. A section heading (40pt tall) reserves
   // `keepWith`, the room its first entry needs, and the "GM SECRET" and
   // in-entry heading lines reserve KEEP_NEXT for the first lines that follow.
@@ -209,8 +286,7 @@ export async function buildPdf(opts) {
       para(`${r.count} × ${r.displayName}   ·   CR ${r.cr}   ·   ${(r.xpEach * r.count).toLocaleString()} XP`,
         10, 'normal', [58, 52, 74], { indent: 8, ...secretStyle });
     }
-    para(`${c.totalXp.toLocaleString()} XP raw · ×${c.multiplier} = ${c.adjustedXp.toLocaleString()} adjusted · party of ${enc.partySize}, level ${enc.partyLevel} (deadly from ${c.party.deadly.toLocaleString()})`,
-      9, 'italic', [110, 104, 130], { indent: 8, ...secretStyle });
+    para(encounterMath(c), 9, 'italic', [110, 104, 130], { indent: 8, ...secretStyle });
     y += 4;
   }
 
@@ -227,12 +303,12 @@ export async function buildPdf(opts) {
       if (v.k || v.v) para(`${v.k}: ${v.v}`, 9, 'normal', [80, 62, 40], style);
     }
     for (const tr of s.traits || []) {
-      if (tr.name || tr.text) para(`${tr.name}. ${tr.text}`, 9.5, 'normal', [58, 42, 24], style);
+      if (tr.name || tr.text) para(`${tr.name}. ${statText(tr.text)}`, 9.5, 'normal', [58, 42, 24], style);
     }
     if ((s.actions || []).some((a) => a.name || a.text)) {
       para('ACTIONS', 9.5, 'bold', [156, 63, 46], style);
       for (const a of s.actions || []) {
-        if (a.name || a.text) para(`${a.name}. ${a.text}`, 9.5, 'normal', [58, 42, 24], style);
+        if (a.name || a.text) para(`${a.name}. ${statText(a.text)}`, 9.5, 'normal', [58, 42, 24], style);
       }
     }
     y += 4;
@@ -269,14 +345,18 @@ export async function buildPdf(opts) {
     para(table.title || 'Random table', 11, 'bold', [92, 65, 34], style);
     for (const row of tableRows(table)) {
       if (!row.text.trim()) continue;
-      para(`[weight ${row.weight}]  ${row.text}`, 9.5, 'normal', [58, 52, 45], { indent: 8, ...style });
+      para(`[weight ${row.weight}]  ${mdToPlain(row.text)}`, 9.5, 'normal', [58, 52, 45], { indent: 8, ...style });
     }
     y += 4;
   }
 
   function secretLabel(secretStyle, keepWith = KEEP_NEXT) {
-    ensure(14 + keepWith);
+    ensure(17 + keepWith);
+    const top = y - 6;
     writeLines(['GM SECRET'], 7, 'bold', [138, 95, 194], secretStyle);
+    // a little air before the text, in the same shade
+    wash(top + lineH(7), 3, secretStyle);
+    y += 3;
   }
 
   // ---------- entities by type ----------
@@ -300,7 +380,7 @@ export async function buildPdf(opts) {
   // together. When nothing but its map follows the facts, the first map image
   // comes along too, or the heading is left alone at the foot of a page.
   const entryHeadRoom = (e) => {
-    const room = Math.max(70, portraitH(e) + 40);
+    const room = Math.max(75, portraitH(e) + 40);
     const mapNext = opts.includeMaps && e.map && !printableOf(e).length
       && !(opts.includeRelations && visibleRelations(e, { gm: opts.gm, byId: state.entities, included }).length);
     return mapNext ? room + firstMapH(e.map) + 16 : room;
@@ -337,7 +417,7 @@ export async function buildPdf(opts) {
         doc.setTextColor(160, 60, 170);
         doc.text('GM ONLY', M + doc.getTextWidth(pdfSafe(nameLines[0])) + 12, y);
       }
-      y += 8 + (nameLines.length - 1) * 19;
+      y += 13 + (nameLines.length - 1) * 19;
 
       const metaBits = [t.label, ...(e.tags || [])];
       // Was `e.date?.year != null`, which dropped recurring dates — they have no
@@ -352,7 +432,7 @@ export async function buildPdf(opts) {
 
       const fieldKeys = factKeys(e, t);
       for (const k of fieldKeys) {
-        para(`${k}:  ${e.fields[k]}`, 10, 'normal', [70, 64, 90], { maxW: headMaxW });
+        para(`${k}:  ${lineToPlain(e.fields[k])}`, 10, 'normal', [70, 64, 90], { maxW: headMaxW });
       }
       if (fieldKeys.length) y += 4;
 
@@ -384,7 +464,7 @@ export async function buildPdf(opts) {
           continue;
         }
         const text = mdToPlain(b.text).trim();
-        if (!text) continue;
+        if (!text && !textParts(b.text).some((p) => p.image)) continue;
         // a heading line (17pt) plus the start of its section
         const headingRoom = b.kind === 'heading' ? 4 + 17 + KEEP_NEXT : KEEP_NEXT;
         if (b.secret && opts.gm) secretLabel(secretStyle, headingRoom);
@@ -393,9 +473,9 @@ export async function buildPdf(opts) {
           y += 4;
           para(text, 12.5, 'bold', [40, 34, 60], { font: 'times', ...secretStyle });
         } else if (b.kind === 'quote') {
-          para(text, 10.5, 'italic', [110, 104, 130], { indent: 16, ...secretStyle });
+          richText(b.text, 10.5, 'italic', [110, 104, 130], { indent: 16, ...secretStyle });
         } else {
-          para(text, 10.5, 'normal', [45, 40, 62], secretStyle);
+          richText(b.text, 10.5, 'normal', [45, 40, 62], secretStyle);
         }
         y += 5;
       }
@@ -416,9 +496,10 @@ export async function buildPdf(opts) {
         try {
           // numbered badges + printed key when any visible marker/stamp has a name or link
           const { hiddenLinkIds, numbered, rows: keyRows } = mapKeyRows(e.map, { gm: opts.gm, entities: all, byId: state.entities });
-          // multi-level dungeons print one image per floor; the key stays global
-          const nLevels = mapLevels(e.map);
-          for (let lvl = 0; lvl < nLevels; lvl++) {
+          // maps with several floors print one image each; the key stays global
+          const floors = mapLevels(e.map, opts.gm);
+          await mapReady(e.map);
+          for (const { level: lvl, name: floorName } of floors) {
             // 2× by default: maps print at ~270 DPI instead of ~135
             const img = mapToJpeg(e.map, { gm: opts.gm, numbered, scale: opts.mapScale || 2, level: lvl, roomNumbers: !!opts.roomNumbers, hiddenLinkIds });
             const maxW = CW, maxH = 330;
@@ -427,7 +508,7 @@ export async function buildPdf(opts) {
             ensure(h + 16);
             doc.addImage(img.dataUrl, 'JPEG', M + (CW - w) / 2, y, w, h);
             y += h + 6;
-            if (nLevels > 1) para(`Level ${lvl + 1}`, 8.5, 'italic', [130, 124, 150]);
+            if (floors.length > 1) para(floorName, 8.5, 'italic', [130, 124, 150]);
           }
           para(`Map of ${e.name}${opts.gm ? '' : ' (player version)'}`, 8.5, 'italic', [130, 124, 150]);
           if (numbered) {
@@ -457,7 +538,7 @@ export async function buildPdf(opts) {
               para('Map key', 10.5, 'bold', [92, 65, 34], { font: 'times' });
               let shownLevel = -1;
               for (const { place, target } of placed) {
-                if (nLevels > 1 && place.level !== shownLevel) { shownLevel = place.level; para(`Level ${place.level + 1}`, 9, 'italic', [130, 124, 150]); }
+                if (floors.length > 1 && place.level !== shownLevel) { shownLevel = place.level; para(floors.find((f) => f.level === shownLevel)?.name || `Level ${shownLevel + 1}`, 9, 'italic', [130, 124, 150]); }
                 para(`${place.label}.  ${noteText(target)}`, 9, 'normal', [58, 52, 74], { indent: 8 });
               }
               if (unplaced.length) {
@@ -576,7 +657,7 @@ export async function buildPdf(opts) {
   // ---------- footers ----------
   // 'screen' prints each game the way its sheets show in this browser (V5 familiar by default)
   const familiarSheet = (system) => opts.sheetLayout === 'familiar' || (opts.sheetLayout === 'screen' && sheetLayoutFor(system, readSetting) === 'familiar');
-  for (const sheet of characterSheets) (familiarSheet(sheet.block.system) ? writeFamiliarSheet : writeSystemSheet)(doc, sheet.block.system, sheet.block.data, {
+  for (const sheet of characterSheets) (familiarSheet(sheet.block.system) && fitsFamiliar(sheet.block.system, sheet.block.data) ? writeFamiliarSheet : writeSystemSheet)(doc, sheet.block.system, sheet.block.data, {
     name: sheet.name, gm: opts.gm, secret: sheet.secret, safe: pdfSafe, footer: false, format: 'a4',
   });
   const total = doc.getNumberOfPages();
@@ -600,7 +681,7 @@ export async function buildCharacterPdf(entity, { gm = false, blockId, format = 
   if (!entity || (entity.gmOnly && !gm)) throw new Error('This character is not available in the player edition.');
   const blocks = (entity.blocks || []).filter(b => b.kind === 'sheet' && (gm || !b.secret) && (!blockId || b.id === blockId) && SHEET_SYSTEMS[b.system]);
   if (!blocks.length) throw new Error('There is no visible character sheet to export.');
-  const familiar = layout === 'familiar';
+  const familiar = layout === 'familiar' && blocks.every((b) => fitsFamiliar(b.system, b.data));
   const paper = format === 'letter' ? 'letter' : 'a4';
   // every familiar layout is portrait, like the publishers' sheets
   const doc = new window.jspdf.jsPDF({ unit: 'pt', format: paper, orientation: 'portrait' });

@@ -10,7 +10,7 @@ import {
 } from './sheetlib.js';
 import {
   ATTR_GROUPS, ALL_ATTRS, SKILL_GROUPS, ALL_SKILLS, cap, lower,
-  XP_SPEND_TYPES, xpSpendCost, spendXp, defaults, healthMax, willpowerMax, bloodPotencyFields,
+  XP_SPEND_TYPES, xpSpendCost, spendXp, defaults, healthMax, willpowerMax, bloodPotencyFields, MORTAL_FIELDS,
 } from './vtmrules.js';
 
 export { XP_SPEND_TYPES, xpSpendCost, spendXp, defaults, healthMax, willpowerMax };
@@ -40,6 +40,7 @@ const BP_FIELDS = [
 
 export function summary(data) {
   const d = data || defaults();
+  if (d.mortal) return ['Mortal', d.concept].filter(Boolean).join(' · ');
   return `${d.clan || 'Clanless'} · ${d.generation}th gen${d.predatorType ? ` · ${d.predatorType}` : ''}`;
 }
 
@@ -53,6 +54,31 @@ export function searchText(data) {
 }
 
 // ---------- rendered sheet ----------
+
+// the pools that come up in a fight: [label, attribute, skill]
+const FIGHT_POOLS = [
+  ['Brawl', 'strength', 'Brawl'], ['Melee', 'strength', 'Melee'], ['Light blades', 'dexterity', 'Melee'], ['Firearms', 'composure', 'Firearms'],
+  ['Dodge', 'dexterity', 'Athletics'], ['Hide', 'dexterity', 'Stealth'], ['Notice', 'wits', 'Awareness'],
+];
+
+/** What a Storyteller needs from this sheet in a fight (the encounter
+ *  tracker). Rolls work; nothing in it edits the sheet. */
+export function combatHtml(data) {
+  const d = { ...defaults(), ...(data || {}) }, a = d.attributes || {}, s = d.skills || {};
+  const pool = ([label, attr, skill]) => {
+    const dice = (Number(a[attr]) || 1) + (Number(s[skill]) || 0);
+    return kvHtml(label, `${rollBtn({ kind: 'pool', pool: dice, hunger: Number(d.hunger) || 0, label: `${cap(attr)} + ${skill}` }, dice === 1 ? '1 die' : `${dice} dice`, d.mortal ? 'Roll this pool' : 'Roll this pool with the sheet’s Hunger')} <span class="muted small">${cap(attr)} + ${skill}</span>`);
+  };
+  const left = (max, t = {}) => Math.max(0, max - (Number(t?.superficial) || 0) - (Number(t?.aggravated) || 0));
+  const frenzy = Math.max(1, left(willpowerMax(d), d.willpower) + Math.floor((Number(d.humanity) || 0) / 3));
+  return `<div class="sheet sheet-vtm">
+    <div class="sheet-head"><span class="sheet-title">${esc(summary(d))}</span></div>
+    ${kvHtml('Health', `${left(healthMax(d), d.health)} of ${esc(healthMax(d))} on the sheet`) + kvHtml('Willpower', `${left(willpowerMax(d), d.willpower)} of ${esc(willpowerMax(d))}`) +
+      (d.mortal ? '' : kvHtml('Hunger', esc(d.hunger)) + kvHtml('Blood potency', esc(d.bloodPotency)))}
+    ${sectionHtml('Pools', FIGHT_POOLS.map(pool).join('') + (d.mortal ? '' : kvHtml('Resist frenzy', rollBtn({ kind: 'pool', pool: frenzy, hunger: 0, label: 'Resist frenzy' }, `${frenzy} dice`, 'Willpower left plus a third of Humanity; no Hunger dice'))))}
+    ${d.disciplines?.length ? sectionHtml('Disciplines', d.disciplines.map((x) => kvHtml(x.name, `${dotsHtml(x.rating || 0, 5, { label: x.name })}<div class="small">${(x.powers || []).map((p) => `<span title="${esc(p.desc || '')}">${esc(p.name)}</span>`).join(' · ')}</div>`)).join('')) : ''}
+  </div>`;
+}
 
 export function html(data) {
   const d = { ...defaults(), ...(data || {}) };
@@ -72,8 +98,8 @@ export function html(data) {
   const skillOpts = ALL_SKILLS.map((s) => `<option data-v="${esc(d.skills[s] ?? 0)}">${esc(s)}</option>`).join('');
   const rollbar = `<div class="sheet-rollbar row">` +
     `<select>${attrOpts}</select><span class="muted">+</span><select>${skillOpts}</select>` +
-    `<span class="muted small">hunger ${esc(d.hunger)}</span>` +
-    rollBtn({ kind: 'pool', hunger: d.hunger }, '🎲 Roll pool', 'Roll the selected attribute + skill as a V5 pool with hunger dice') +
+    (d.mortal ? '' : `<span class="muted small">hunger ${esc(d.hunger)}</span>`) +
+    rollBtn({ kind: 'pool', hunger: d.mortal ? 0 : d.hunger }, '🎲 Roll pool', `Roll the selected attribute + skill as a V5 pool${d.mortal ? '' : ' with hunger dice'}`) +
     '</div>';
 
   const disciplines = (d.disciplines || []).map((disc) =>
@@ -98,7 +124,7 @@ export function html(data) {
   const lastSpend = xp.ledger?.[xp.ledger.length - 1];
   const rituals = (Array.isArray(d.rituals) ? d.rituals : []).filter((r) => r?.name);
   const bpLine = BP_FIELDS.filter(([k]) => d[k] != null && d[k] !== '').map(([k, name]) => `${name}: ${esc(d[k])}`).join(' · ');
-  const identity = [d.concept, d.sect, d.chronicle].filter(Boolean).map(esc).join(' · ');
+  const identity = [d.mortal ? '' : d.concept, d.sect, d.chronicle].filter(Boolean).map(esc).join(' · ');
 
   return `<div class="sheet sheet-vtm">
     <div class="sheet-head">
@@ -113,11 +139,11 @@ export function html(data) {
     ${sectionHtml('Trackers',
       kvHtml('Health', trackHtml(healthMax(d), d.health.superficial, d.health.aggravated, 'health', 'Health') + ` <span class="muted small">${esc(healthMax(d))}</span>`) +
       kvHtml('Willpower', trackHtml(willpowerMax(d), d.willpower.superficial, d.willpower.aggravated, 'willpower', 'Willpower') + ` <span class="muted small">${esc(willpowerMax(d))}</span>`) +
-      kvHtml('Hunger', dotsHtml(d.hunger, 5, { edit: true, path: 'hunger', label: 'Hunger' })) +
+      (d.mortal ? '' : kvHtml('Hunger', dotsHtml(d.hunger, 5, { edit: true, path: 'hunger', label: 'Hunger' }))) +
       kvHtml('Humanity', dotsHtml(d.humanity, 10, { edit: true, path: 'humanity', label: 'Humanity' })) +
-      kvHtml('Blood potency', dotsHtml(d.bloodPotency, 10, { edit: true, path: 'bloodPotency', label: 'Blood potency' })) +
-      (bpLine ? `<div class="muted small">${bpLine}</div>` : ''))}
-    ${sectionHtml('Disciplines', disciplines)}
+      (d.mortal ? '' : kvHtml('Blood potency', dotsHtml(d.bloodPotency, 10, { edit: true, path: 'bloodPotency', label: 'Blood potency' }))) +
+      (bpLine && !d.mortal ? `<div class="muted small">${bpLine}</div>` : ''))}
+    ${d.mortal && !d.disciplines?.length ? '' : sectionHtml('Disciplines', disciplines)}
     ${rituals.length ? sectionHtml('Rituals & ceremonies', rituals.map((r) =>
       `<div class="sheet-power">• <strong>${esc(r.name)}</strong>${r.level ? ` <span class="muted small">L${esc(r.level)}</span>` : ''}` +
       (r.desc ? `<div class="sheet-feature-text">${esc(r.desc).replace(/\n/g, '<br>')}</div>` : '') + '</div>').join('')) : ''}
@@ -138,9 +164,18 @@ export function editor(block, save) {
   const d = block.data = { ...defaults(), ...(block.data || {}) };
   d.xp = { total: 0, spent: 0, ledger: [], ...(d.xp || {}) };
   d.xp.ledger ??= [];
+  // a mortal has no clan, Hunger or Blood Potency; what a vampire had comes back if this was a slip
+  let undead = null;
+  const mortal = el('label', { class: 'small' }, el('input', { type: 'checkbox', checked: !!d.mortal, onchange: (ev) => {
+    if (ev.target.checked) { undead = Object.fromEntries(Object.keys(MORTAL_FIELDS).map((k) => [k, d[k]])); Object.assign(d, { ...MORTAL_FIELDS, disciplines: d.disciplines || [] }); }
+    else { delete d.mortal; const { mortal: _, ...was } = undead || { clan: '', generation: 13, predatorType: '', sire: '', bloodPotency: 1, hunger: 1 }; Object.assign(d, was); }
+    save();
+    wrap.dispatchEvent(new Event('sheet-reopen', { bubbles: true }));
+  } }), ' A mortal: no clan, Hunger or Blood Potency');
   const wrap = el('div', { class: 'sb-form' },
     el('p', { class: 'muted small' }, 'Attributes, skills, hunger, humanity and damage are edited by clicking the dots and boxes on the sheet itself. Everything else lives here.'),
-    el('div', { class: 'row' },
+    el('p', {}, mortal),
+    d.mortal ? '' : el('div', { class: 'row' },
       frow('Clan', textInput(d.clan, (v) => { d.clan = v; save(); })),
       frow('Generation', numInput(d.generation, (v) => { d.generation = v; save(); }, { min: 4, max: 16 })),
       frow('Predator', textInput(d.predatorType, (v) => { d.predatorType = v; save(); })),
@@ -291,7 +326,7 @@ export function editor(block, save) {
       () => ({ name: '', rating: 1, powers: [] }), save)));
 
   if (!Array.isArray(d.rituals)) d.rituals = [];
-  wrap.append(el('details', {}, el('summary', {}, 'Rituals & ceremonies'),
+  if (!d.mortal || d.rituals.length) wrap.append(el('details', {}, el('summary', {}, 'Rituals & ceremonies'),
     listEdit(d.rituals, (r) => el('span', { style: 'flex:1' },
       el('div', { class: 'row' },
         textInput(r.name, (v) => { r.name = v; save(); }, { placeholder: 'Ritual, ceremony or formula', style: 'flex:1' }),
@@ -307,7 +342,7 @@ export function editor(block, save) {
       onclick: () => { Object.assign(d, bloodPotencyFields(d.bloodPotency)); save(); drawBp(); },
     }, 'Fill in from the Blood Potency rating'));
   drawBp();
-  wrap.append(el('details', {}, el('summary', {}, 'Bane & Blood Potency'),
+  if (!d.mortal) wrap.append(el('details', {}, el('summary', {}, 'Bane & Blood Potency'),
     frow('Bane', areaInput(d.bane, (v) => { d.bane = v; save(); }, { style: 'flex:1', placeholder: 'Your clan bane, from your book' })),
     bpBox));
 
@@ -365,7 +400,7 @@ export function writePdf(w, data) {
   const rated = ALL_SKILLS.filter((s) => (d.skills[s] ?? 0) > 0);
   if (rated.length) w.line(`Skills: ${rated.map((s) => `${s} ${d.skills[s]}`).join(', ')}`);
   if ((d.specialties || []).length) w.line(`Specialties: ${d.specialties.map((sp) => `${sp.skill} (${sp.name})`).join(', ')}`);
-  w.line(`Health ${healthMax(d)}   Willpower ${willpowerMax(d)}   Hunger ${d.hunger}   Humanity ${d.humanity}   Blood potency ${d.bloodPotency}`);
+  w.line(`Health ${healthMax(d)}   Willpower ${willpowerMax(d)}${d.mortal ? '' : `   Hunger ${d.hunger}`}   Humanity ${d.humanity}${d.mortal ? '' : `   Blood potency ${d.bloodPotency}`}`);
   const bpLine = BP_FIELDS.filter(([k]) => d[k] != null && d[k] !== '').map(([k, name]) => `${name}: ${d[k]}`).join('; ');
   if (bpLine) w.line(bpLine);
   for (const disc of d.disciplines || []) {

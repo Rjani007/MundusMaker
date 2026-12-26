@@ -3,9 +3,16 @@
 // as a string on map.grid and regeneration only happens without it. Furniture
 // is re-derived from whatever grid is current (its own rng stream), so a
 // hand-edited plan still gets furnished sensibly.
+//
+// Three generations live behind these functions: the original layouts below
+// (frozen), the 1.8 corridor plan (floorplans.js) and, when the map says
+// params.plan === 'building', real floor plans with several floors
+// (buildingplans.js, drawn by buildingart.js).
 
 import { makeRng } from '../util.js';
 import { plannedInterior } from './floorplans.js';
+import { isBuildingPlan, buildingParams, buildingModel, buildingFloors, planToString } from './buildingplans.js';
+import { renderBuildingBase } from './buildingart.js';
 
 export const INTERIOR_CELL = 26;
 const CELL = INTERIOR_CELL;
@@ -14,12 +21,15 @@ const NESW = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 
 export const INTERIOR_BUILDINGS = ['tavern', 'inn', 'keep', 'temple', 'shop', 'house', 'manor', 'workshop'];
 
+/** What a new building map starts with. Reading an existing map goes through
+ *  OLD_DEFAULTS instead, so a map without `plan` never becomes a real plan. */
 export function defaultInteriorParams() {
-  return { building: 'tavern', cols: 24, rows: 16, furnished: true };
+  return { plan: 'building', building: 'tavern', cols: 28, rows: 20, floors: 2, furnished: true };
 }
+const OLD_DEFAULTS = { building: 'tavern', cols: 24, rows: 16, furnished: true };
 
 function paramsOf(map) {
-  const p = { ...defaultInteriorParams(), ...(map.params || {}) };
+  const p = { ...OLD_DEFAULTS, ...(map.params || {}) };
   p.cols = Math.max(16, Math.min(48, Math.round(p.cols ?? 24)));
   p.rows = Math.max(12, Math.min(36, Math.round(p.rows ?? 16)));
   if (!INTERIOR_BUILDINGS.includes(p.building)) p.building = 'tavern';
@@ -27,7 +37,7 @@ function paramsOf(map) {
 }
 
 export function interiorSize(map) {
-  const p = paramsOf(map);
+  const p = isBuildingPlan(map) ? buildingParams(map.params) : paramsOf(map);
   return [p.cols * CELL, p.rows * CELL];
 }
 
@@ -60,17 +70,22 @@ export function interiorGridFromString(str, cols, rows) {
 
 /** Generate from seed + params and return the persistence string. */
 export function generateInteriorGrid(map) {
+  if (isBuildingPlan(map)) { const m = buildingModel({ ...map, grid: null, grids: null }); return planToString(m.grid, m.cols, m.rows); }
   const p = paramsOf(map);
   return interiorGridToString(generate(map), p.cols, p.rows);
 }
 
-export function buildInteriorModel(map) {
+export function buildInteriorModel(map, level = 0) {
+  if (isBuildingPlan(map)) return buildingModel(map, level);
   const p = paramsOf(map);
   if (map.params?.generation==='1.8' && !map.grid) return plannedInterior(map,p);
   const grid = map.grid ? interiorGridFromString(map.grid, p.cols, p.rows) : generate(map);
   const furniture = p.furnished ? furnish(map, grid, p) : [];
   return { grid, cols: p.cols, rows: p.rows, furniture };
 }
+
+/** Floors of a building map: only real floor plans have more than one. */
+export const interiorLevels = (map) => buildingFloors(map);
 
 // ---------- shared grid analysis ----------
 
@@ -95,7 +110,7 @@ function outsideMask(grid, cols, rows) {
 }
 
 /** Connected floor areas in scan order; doors separate rooms and belong to neither. */
-function roomsOf(grid, cols, rows) {
+export function roomsOf(grid, cols, rows) {
   const seen = new Uint8Array(cols * rows);
   const rooms = [];
   for (let y = 0; y < rows; y++) {
@@ -585,8 +600,9 @@ function drawFurniture(ctx, f) {
   ctx.restore();
 }
 
-export function renderInteriorBase(map, model, scale = 1) {
+export function renderInteriorBase(map, model, scale = 1, show = {}) {
   const m = model || buildInteriorModel(map);
+  if (m.plan === 'building') return renderBuildingBase(m, scale, show);
   const { grid, cols, rows } = m;
   const W = cols * CELL, H = rows * CELL;
   const base = document.createElement('canvas');

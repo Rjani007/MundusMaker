@@ -3,7 +3,7 @@
 import { el, toast, rollDice, readSetting, writeSetting, downloadBlob, compareNames } from './util.js';
 import {
   init, on, state, setGm, types, typeOf, visibleEntities, createEntity,
-  selectWorld, refreshWorlds, saveState, flushSaves, saveFailure, unsavedDraft, requireSaved,
+  selectWorld, refreshWorlds, saveState, flushSaves, saveFailure, unsavedDraft, requireSaved, worldPeriod,
 } from './state.js';
 import { api } from './api.js';
 import { compareSyncCopy } from './views/synccompare.js';
@@ -26,8 +26,7 @@ import * as createView from './views/create.js';
 import * as libraryView from './views/library.js';
 import * as dmScreenView from './views/dmscreen.js';
 import * as encounterView from './views/encounter.js';
-import { SHEET_SYSTEMS } from './sheets/sheetcore.js';
-import { randomTableSearchText } from './randomtable.js';
+import { findEntry, SEARCH_HINT } from './search.js';
 import { nameStyleForType, randomName } from './names.js';
 import { maybeShowOnboarding } from './views/onboarding.js';
 import { maybeShowUpgrade } from './views/upgrade.js';
@@ -103,7 +102,7 @@ function renderCreate(container, name) {
       el('div', { class: 'row' }, nameInput,
         el('button', {
           class: 'ghost', title: 'Suggest a fitting name',
-          onclick: () => { nameInput.value = randomName(nameStyleForType(typeSel.value)); nameInput.focus(); },
+          onclick: () => { nameInput.value = randomName(nameStyleForType(typeSel.value, worldPeriod())); nameInput.focus(); },
         }, '🎲'), typeSel,
         el('button', { class: 'primary', onclick: create }, 'Create'))),
     el('p', { class: 'muted small' }, 'This link was followed from a [[wiki-link]] that doesn’t exist yet.')));
@@ -121,7 +120,7 @@ function buildSidebar() {
   sidebarEl.innerHTML = '';
   searchInput = el('input', {
     class: 'side-search', type: 'search', placeholder: 'Search…  (Ctrl+K)',
-    title: 'Searches names, tags, quick facts and text. Start with # to search tags only.',
+    title: SEARCH_HINT,
     oninput: (ev) => { search = ev.target.value.trim().toLowerCase(); renderSidebarList(); },
   });
   searchInput.value = search;
@@ -146,7 +145,7 @@ function buildSidebar() {
     searchInput, el('div', { class: 'side-new' }, newName, newType,
     el('button', {
       title: 'Suggest a fitting name',
-      onclick: () => { newName.value = randomName(nameStyleForType(newType.value)); newName.focus(); },
+      onclick: () => { newName.value = randomName(nameStyleForType(newType.value, worldPeriod())); newName.focus(); },
     }, '🎲'),
     el('button', { title: 'Create', onclick: create }, '+')), listEl);
   renderSidebarList();
@@ -172,30 +171,8 @@ function renderSidebarList() {
   const currentId = location.hash.startsWith('#/e/') ? location.hash.slice(4)
     : location.hash.startsWith('#/map/') ? location.hash.slice(6) : null;
 
-  const match = (e) => {
-    if (!search) return true;
-    if (search.startsWith('#')) return (e.tags || []).some((t) => t.toLowerCase().includes(search.slice(1)));
-    if (e.name.toLowerCase().includes(search)) return true;
-    if ((e.tags || []).some((t) => t.toLowerCase().includes(search))) return true;
-    // quick facts: the key counts too, so "population" lists every settlement
-    for (const [k, v] of Object.entries(e.fields || {})) {
-      if (k.toLowerCase().includes(search)) return true;
-      if (String(v ?? '').toLowerCase().includes(search)) return true;
-    }
-    // full-text over blocks (secret blocks only match in GM view);
-    // sheets match on their searchable summary (clan, class, powers, skills…)
-    return (e.blocks || []).some((b) => {
-      if (!state.gm && b.secret) return false;
-      if ((b.text || '').toLowerCase().includes(search)) return true;
-      if (b.kind === 'sheet') {
-        return (SHEET_SYSTEMS[b.system]?.searchText(b.data) || '').toLowerCase().includes(search);
-      }
-      if (b.kind === 'table') return randomTableSearchText(b.table).toLowerCase().includes(search);
-      return false;
-    });
-  };
-
-  const ents = visibleEntities().filter(match);
+  const hits = new Map(visibleEntities().map((e) => [e, findEntry(e, search)]).filter(([, hit]) => hit));
+  const ents = [...hits.keys()];
   if (currentId && !search) {
     const related = relatedEntries(visibleEntities(), currentId, state.gm);
     if (related.length) listEl.append(el('div', { class: 'side-related' },
@@ -226,14 +203,15 @@ function renderSidebarList() {
     const groupEl = el('div', { class: 'side-group' }, head);
     if (!isCollapsed) {
       for (const e of group) {
-        groupEl.append(el('a', { class: `side-item${e.id === currentId ? ' active' : ''}`, href: `#/e/${e.id}` },
+        groupEl.append(el('a', { class: `side-item${e.id === currentId ? ' active' : ''}${hits.get(e).excerpt ? ' found' : ''}`, href: `#/e/${e.id}` },
           el('span', { class: 'dot', style: `background:${typeOf(e).color}` }),
           e.name,
           e.map ? el('span', { title: 'has a map', style: 'font-size:11px;opacity:.7' }, '🗺') : null,
           (e.blocks || []).some((b) => b.kind === 'statblock' && (state.gm || !b.secret)) ? el('span', { title: 'has a statblock', style: 'font-size:11px;opacity:.7' }, '⚔') : null,
           (e.blocks || []).some((b) => b.kind === 'sheet' && (state.gm || !b.secret)) ? el('span', { title: 'has a character sheet', style: 'font-size:11px;opacity:.7' }, '🎭') : null,
           (e.blocks || []).some((b) => b.kind === 'table' && (state.gm || !b.secret)) ? el('span', { title: 'has a rollable table', style: 'font-size:11px;opacity:.7' }, '🎲') : null,
-          e.gmOnly ? el('span', { class: 'gm-mark', title: 'GM-only — invisible to players' }, '🔒') : null));
+          e.gmOnly ? el('span', { class: 'gm-mark', title: 'GM-only — invisible to players' }, '🔒') : null,
+          hits.get(e).excerpt ? el('span', { class: 'side-hit' }, hits.get(e).excerpt) : null));
       }
     }
     listEl.append(groupEl);

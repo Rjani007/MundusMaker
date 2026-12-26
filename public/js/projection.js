@@ -5,11 +5,14 @@
 // than copy. Pure: no DOM and no app state, so Node tests import it directly.
 
 import { isHistoric, isRecurring, histSortKey, slotSortKey, cmpKey, hasAges, ageBands, formatDate, formatYear } from './calendar.js';
-import { mdToPlain, WIKILINK } from './markdown.js';
-import { computeEncounter } from './encounter.js';
+import { mdToPlain, lineToPlain, WIKILINK, markedTexts } from './markdown.js';
+import { computeEncounter, encounterMath } from './encounter.js';
 import { projectHandout, localAsset } from './handouts/handoutcore.js';
 import { tableRows } from './randomtable.js';
 import { compareNames } from './util.js';
+import { statText } from './stattext.js';
+import { isBuildingPlan, buildingHidden, buildingFloors, buildingFloorName } from './maps/buildingplans.js';
+import { isDungeonPlan, delveHidden } from './maps/dungeonplans.js';
 
 /** The key an entity is grouped under (missing/blank types share one group). */
 export const typeKeyOf = (e) => e.type || '';
@@ -67,7 +70,7 @@ export function snippetOf(entity, gm, maxLen = 150) {
   for (const b of entity.blocks || []) {
     if (b.kind !== 'text' || !b.text?.trim()) continue;
     if (b.secret && !gm) continue;
-    const plain = mdToPlain(b.text).replace(/\s+/g, ' ').trim();
+    const plain = mdToPlain(b.text).replace(/^\[[ x]\] /gm, '').replace(/\s+/g, ' ').trim();
     return plain.length > maxLen ? plain.slice(0, maxLen) + '…' : plain;
   }
   return '';
@@ -93,12 +96,29 @@ export function overlayVisible(item, opts) {
   return !(item.to && opts.hiddenLinkIds?.has(item.to));
 }
 
+/** Floors players must not learn of, each { all, cols, rows, cells }, or null.
+ *  Only maps with rooms behind a secret door have any. */
+const hiddenFloors = (map) => (map.kind === 'interior' && isBuildingPlan(map) ? buildingHidden(map) : map.kind === 'dungeon' && isDungeonPlan(map) ? delveHidden(map) : null);
+
+/** A test for overlay items (markers, stamps, drawings, labels) that stand in
+ *  a room players can't know about: such an item would give the room away. */
+export function hiddenSpots(map, gm) {
+  const floors = gm ? null : hiddenFloors(map);
+  if (!floors) return () => false;
+  return (item) => {
+    const f = floors[item.level || 0];
+    if (!f || f.all) return !!f;
+    return (item.pts || [[item.x, item.y]]).some(([x, y]) => f.cells.has(Math.floor(y * f.rows) * f.cols + Math.floor(x * f.cols)));
+  };
+}
+
 /**
  * Visible markers + stamps in map-key order (markers first) — matches the
  * numbers drawn by opts.numbered, so the printed key and the badges agree.
  */
 export function mapKey(map, opts = {}) {
-  return [...(map.markers || []), ...(map.stamps || [])].filter((o) => overlayVisible(o, opts));
+  const inHiddenRoom = hiddenSpots(map, opts.gm);
+  return [...(map.markers || []), ...(map.stamps || [])].filter((o) => overlayVisible(o, opts) && !inHiddenRoom(o));
 }
 
 /** A map's printed key for one edition. `numbered` is whether badges draw at
@@ -117,7 +137,15 @@ export function mapKeyRows(map, { gm, entities, byId }) {
   return { hiddenLinkIds, numbered, rows };
 }
 
-export const mapLevels = (map) => map.kind === 'dungeon' ? Math.max(1, Math.min(5, map.params?.levels || 1)) : 1;
+/** The floors an edition shows, as { level, name }. Players never get a floor
+ *  that only a secret door leads to. */
+export function mapLevels(map, gm) {
+  const building = map.kind === 'interior' && isBuildingPlan(map);
+  const count = building ? buildingFloors(map) : map.kind === 'dungeon' ? Math.max(1, Math.min(5, map.params?.levels || 1)) : 1;
+  const hidden = gm || count < 2 ? null : hiddenFloors(map);
+  return Array.from({ length: count }, (_, level) => ({ level, name: building ? buildingFloorName(map, level) : `Level ${level + 1}` }))
+    .filter(({ level }) => !hidden?.[level].all);
+}
 
 // ---------- chronology ----------
 
@@ -214,9 +242,11 @@ export function projectPlayerWorld({ world, worldId, entities, typeKeys = null, 
     let map = null;
     if (inc.maps && e.map) {
       const key = mapKeyRows(e.map, { gm, entities: all, byId });
+      const floors = mapLevels(e.map, gm);
       map = {
-        levels: Array.from({ length: mapLevels(e.map) }, (_, lvl) =>
-          need(`map:${e.id}:${lvl}`, { kind: 'map', ref: e.id, level: lvl, numbered: key.numbered, hiddenLinkIds: key.hiddenLinkIds })),
+        levels: floors.map(({ level }) =>
+          need(`map:${e.id}:${level}`, { kind: 'map', ref: e.id, level, numbered: key.numbered, hiddenLinkIds: key.hiddenLinkIds })),
+        levelNames: floors.map((f) => f.name),
         key: key.rows.map((row) => ({ n: row.n, label: row.label, ref: row.linked && included(row.linked) ? row.linked.id : null, linkedName: row.linked?.name || '' })),
       };
     }
@@ -242,9 +272,8 @@ export function projectPlayerWorld({ world, worldId, entities, typeKeys = null, 
   // visible relations. A secret block or relation never creates one.
   for (const src of entries.values()) {
     const seen = new Set();
-    for (const b of src.blocks) {
-      if (!b.text) continue;
-      for (const m of b.text.matchAll(WIKILINK)) {
+    for (const text of [...src.facts.map(([, v]) => v), ...src.blocks.flatMap(markedTexts)]) {
+      for (const m of text.matchAll(WIKILINK)) {
         const ref = linkRef(m[1]);
         if (ref && ref !== src.ref && !seen.has(ref)) { seen.add(ref); entries.get(ref).backlinks.push({ ref: src.ref, via: 'mention' }); }
       }
@@ -287,7 +316,7 @@ export function projectPlayerWorld({ world, worldId, entities, typeKeys = null, 
 
 function statFor(stat, fallbackName) {
   const s = stat || {};
-  const pick = (list) => (list || []).filter((t) => t && (t.name || t.text)).map((t) => ({ name: String(t.name || ''), text: String(t.text || '') }));
+  const pick = (list) => (list || []).filter((t) => t && (t.name || t.text)).map((t) => ({ name: String(t.name || ''), text: statText(t.text) }));
   return {
     name: String(s.name || fallbackName || 'Unnamed'), meta: String(s.meta || ''),
     ac: String(s.ac ?? '—'), hp: String(s.hp ?? '—'), speed: String(s.speed ?? '—'),
@@ -305,19 +334,18 @@ function encounterFor(b, byId, gm) {
   return {
     kind: 'encounter', difficulty: c.difficulty,
     rows: c.rows.map((r) => ({ count: r.count, name: r.displayName, cr: String(r.cr), xp: r.xpEach * r.count })),
-    totalXp: c.totalXp, adjustedXp: c.adjustedXp, multiplier: c.multiplier,
-    partySize: enc.partySize, partyLevel: enc.partyLevel,
+    math: encounterMath(c),
   };
 }
 
 /** Search text from projected content only — the same text the pages show. */
 function searchText(entry, entries) {
   // the name and category are indexed separately (site.js), so excerpts show body text
-  const parts = [...entry.tags, ...entry.facts.flat()];
+  const parts = [...entry.tags, ...entry.facts.flatMap(([k, v]) => [k, lineToPlain(v)])];
   for (const b of entry.blocks) {
     if (b.text) parts.push(mdToPlain(b.text));
     else if (b.kind === 'statblock') parts.push(b.stat.name);
-    else if (b.kind === 'table') parts.push(b.title, ...b.rows.map((r) => r.text));
+    else if (b.kind === 'table') parts.push(b.title, ...b.rows.map((r) => mdToPlain(r.text)));
     else if (b.kind === 'sheet') parts.push(...b.lines.map((l) => l.text));
   }
   for (const rel of entry.relations) parts.push(rel.label, entries.get(rel.ref).name);

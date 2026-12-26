@@ -4,10 +4,8 @@
 // handout keeps only presentation, slots and `library`, which records the row
 // a card came from so the same row reuses its card instead of making another.
 import { HANDOUT_KINDS } from './handoutcore.js';
-import { monsterToStat } from '../importers.js';
+import { monsterToStat, itemFacts, itemKind } from '../importers.js';
 
-// 5etools weapon property codes, as the bundled SRD 5.2 equipment carries them.
-const PROPERTIES = { A: 'Ammunition', AF: 'Ammunition', BF: 'Burst fire', F: 'Finesse', H: 'Heavy', L: 'Light', LD: 'Loading', R: 'Reach', RLD: 'Reload', S: 'Special', T: 'Thrown', '2H': 'Two-handed', V: 'Versatile' };
 // The bundled content is CC-BY-4.0 and a card reproduces it, so it says where
 // it came from. Imported packs are the GM's own files and get no credit line.
 const CREDITS = { 'SRD 5.2': 'From the SRD 5.2 · CC-BY-4.0', SRD: 'From the SRD 5.1 · CC-BY-4.0' };
@@ -23,18 +21,7 @@ export function isCardFor(entity, kind, row) {
 }
 
 function itemText(row) {
-  const props = (row.properties || []).map((p) => PROPERTIES[String(p).split('|')[0]] || String(p).split('|')[0]);
-  return {
-    subtitle: [capital(row.kind), row.rarity, row.attune].filter(Boolean).join(' · '),
-    details: lines([
-      ['Damage', row.damage],
-      ['Armor Class', row.ac == null || row.ac === '' ? '' : /shield/i.test(row.kind) ? `+${row.ac}` : row.ac],
-      ['Properties', props.join(', ')],
-      ['Weight', row.weight ? `${row.weight} lb.` : ''],
-      ['Cost', row.cost],
-    ]),
-    body: row.text,
-  };
+  return { subtitle: [capital(itemKind(row)), row.rarity, row.attune].filter(Boolean).join(' · '), details: lines(itemFacts(row)), body: row.text };
 }
 
 function spellText(row) {

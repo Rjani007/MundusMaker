@@ -195,7 +195,7 @@ export function render(container) {
         }),
         el('div', {}, el('div', {}, 'Print-quality maps'),
           el('div', { class: 'desc' }, 'Render maps at double resolution — crisper on paper, larger file.'))),
-      check('Room numbers for players', 'Show room numbers on dungeon maps in the player edition. The GM edition always shows them, and players never see the generator’s IN and GOAL marks.', 'roomNumbers'),
+      check('Room numbers for players', 'Show room numbers on building, dungeon and outdoor maps in the player edition. The GM edition always shows them, and players never see the generator’s IN and GOAL marks.', 'roomNumbers'),
       check('Timeline', 'A chronological section of every dated entry.', 'includeTimeline'),
       check('Relations', 'List each entry’s typed relationships.', 'includeRelations'),
       el('label', { class: 'opt' }, el('select', { 'aria-label': 'Character sheet layout', onchange: ev => { opts.sheetLayout = ev.target.value; } },

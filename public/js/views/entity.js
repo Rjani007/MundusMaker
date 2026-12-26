@@ -7,29 +7,35 @@ import { el, uid, esc, toast, debounce, helpTip, slugify, readSetting, writeSett
 const sheetLayout = (system) => sheetLayoutFor(system, readSetting);
 import { buildCharacterPdf } from '../pdf.js';
 import {
-  state, types, typeOf, getEntity, visibleEntities,
+  state, types, typeOf, getEntity, visibleEntities, findByName,
   saveEntity, scheduleSave, deleteEntity, duplicateEntity,
-  replaceEntity, requireSaved,
+  replaceEntity, requireSaved, worldPeriod,
 } from '../state.js';
-import { mdToHtml, backlinksFor, planWikiRenames, planLinkMentions } from '../render.js';
-import { sourceCaret } from '../markdown.js';
-import { slotsOf, formatDate, formatYear, isHistoric, isRecurring } from '../calendar.js';
+import { mdToHtml, mdInline, mdHeading, tickBox, backlinksFor, planWikiRenames, planLinkMentions } from '../render.js';
+import { sourceCaret, nextLine, WIKILINK } from '../markdown.js';
+import { slotsOf, formatDate, formatYear, isRecurring, weekdayName } from '../calendar.js';
+import { likelyYear } from '../calendarpresets.js';
 import { mapChoices, newMapFrom, renderThumbnail, hiddenOverlayLinkIds } from '../maps/mapcore.js';
+import { mapReady } from '../maps/pictures.js';
+import { mapFromPicture, choosePicture, uploadPicture, pictureIn } from './picturepanel.js';
 import { keyBlockIds } from '../maps/mapkeys.js';
 import { defaultStat, statblockHtml, ABILITIES } from '../statblock.js';
-import { defaultEncounter, computeEncounter, DIFFICULTY_COLORS } from '../encounter.js';
+import { defaultEncounter, encounterHtml } from '../encounter.js';
+import { encounterEditor, wantEncounter } from '../encountereditor.js';
+import { openFightTest } from '../fight/panel.js';
 import { monsterToStat, loadAllMonsters } from '../importers.js';
 import { SHEET_SYSTEMS, handleSheetClick, handleSheetKey } from '../sheets/sheetcore.js';
-import { familiarHtml, FAMILIAR_SYSTEMS, sheetLayoutFor } from '../sheets/familiar.js';
+import { familiarHtml, FAMILIAR_SYSTEMS, sheetLayoutFor, fitsFamiliar } from '../sheets/familiar.js';
 import { withSkillBases } from '../sheets/cocskills.js';
 import { KEY_HINT } from '../sheets/sheetaria.js';
 import { characterFile, characterFileName, PORTRAIT_LIMIT } from '../sheets/charfile.js';
-import { defaultRandomTable, randomTableHtml, rollRandomTable, tableRows } from '../randomtable.js';
+import { defaultRandomTable, randomTableHtml, rollTable, tableFinder, tableResultHtml, tableRows, parseTableText } from '../randomtable.js';
 import { nameStyleForType, randomName } from '../names.js';
 import { syncLinkedSiteNames } from '../maps/crossscale.js';
 import { api } from '../api.js';
 import { sessionTracker } from '../sessiontracker.js';
 import { confirmReveal, revealLog } from '../reveal.js';
+import { QUEST_STATUSES } from '../quests.js';
 
 // What each suggested field is for — a hover bubble plus an example
 // placeholder, so first-time GMs aren't staring at a bare "Kind" input.
@@ -54,7 +60,17 @@ const FIELD_HINTS = {
   'Threat': { tip: 'How dangerous is it?', ph: 'e.g. CR 3, deadly in packs' },
   'Played on': { tip: 'When did you play this session?', ph: 'e.g. 2026-07-12' },
   'Players': { tip: 'Who was at the table?', ph: 'e.g. Ana, Raj, Theo' },
+  'quest:Status': { tip: 'Where does it stand? Quests that are not done or failed show under Open threads on the dashboard and the DM Screen.' },
+  'Given by': { tip: 'Who asked for it?', ph: 'e.g. Dockmaster Hobb Merrin' },
+  'Where': { tip: 'Where does it lead?', ph: 'e.g. the drowned quarter' },
+  'Reward': { tip: 'What is in it for them?', ph: 'e.g. 200 gp and a favor' },
 };
+// Facts that are usually one of a few words get them as choices.
+const FIELD_CHOICES = { 'quest:Status': QUEST_STATUSES };
+// Facts whose value is usually another entry.
+const NAMING_FACTS = new Set(['Given by', 'Where', 'Found at', 'Region', 'Leader', 'Owner']);
+// Sections that are lists of things to do: their empty block offers boxes to tick.
+const LIST_SECTIONS = /^(steps|next steps|loose threads|open threads|to[- ]?do|checklist|prep)$/i;
 const fieldHint = (type, key) => FIELD_HINTS[`${type}:${key}`] || FIELD_HINTS[key] || null;
 
 // What to call a block in the "deleted" toast, so the Undo button says what it
@@ -185,7 +201,7 @@ export function render(container, id) {
     el('button', {
       class: 'ghost', title: 'Roll a fitting name for this entry type',
       onclick: async () => {
-        e.name = randomName(nameStyleForType(e.type));
+        e.name = randomName(nameStyleForType(e.type, worldPeriod()));
         title.value = e.name;
         save();
         await propagateRename(e.name);
@@ -244,6 +260,29 @@ export function render(container, id) {
   // values. Hiding a suggested field is per-entry state (e.hiddenFields),
   // otherwise the type would just re-suggest it on the next render.
   const fieldsWrap = el('div', {});
+  // A fact reads like one line of text everywhere: links and emphasis work.
+  const factText = (val) => { const node = el('div', {}); node.innerHTML = mdInline(val); return node; };
+  // Facts that name an entry offer the names there are; any other does once it starts with [[.
+  const entryNames = el('datalist', { id: 'entry-names' });
+  const offerNames = (input, key) => {
+    if (!NAMING_FACTS.has(key) && !input.value.startsWith('[[')) return;
+    if (!entryNames.children.length) entryNames.append(...visibleEntities().filter((x) => x.id !== e.id).map((x) => x.name).sort(compareNames).map((n) => el('option', { value: `[[${n}]]` })));
+    input.setAttribute('list', 'entry-names');
+  };
+  function factInput(key, val, hint) {
+    const links = el('span', { class: 'fact-links' });
+    const showLinks = (value) => links.replaceChildren(...[...String(value).matchAll(WIKILINK)].map((m) => findByName(m[1])).filter(Boolean)
+      .map((x) => el('a', { href: `#/e/${encodeURIComponent(x.id)}`, title: `Open ${x.name}`, 'aria-label': `Open ${x.name}` }, '↗')));
+    const set = (value) => { (e.fields ??= {})[key] = value; save(); showLinks(value); };
+    const input = el('input', { class: 'fval', value: val, placeholder: hint?.ph || '—', 'aria-label': key, onfocus: () => offerNames(input, key), oninput: () => { offerNames(input, key); set(input.value); }, onchange: () => refreshBacklinksSoon() });
+    showLinks(val);
+    const choices = FIELD_CHOICES[`${e.type}:${key}`], OTHER = '\u0000other';
+    const control = !choices ? input : el('select', { class: 'fval', 'aria-label': key, onchange: (ev) => {
+      if (ev.target.value !== OTHER) { set(ev.target.value); return; }
+      ev.target.replaceWith(input); input.focus(); input.select();
+    } }, [...new Set(['', ...choices, val])].map((c) => el('option', { value: c, selected: c === val }, c || '—')), el('option', { value: OTHER }, 'Something else…'));
+    return el('div', { class: 'fval-row' }, control, links);
+  }
   function refreshFields() {
     fieldsWrap.innerHTML = '';
     const suggested = t().fields || [];
@@ -258,12 +297,7 @@ export function render(container, id) {
       const hint = fieldHint(e.type, key);
       grid.append(
         el('div', { class: 'fkey' }, key, hint && !readOnly ? helpTip(hint.tip) : null),
-        readOnly
-          ? el('div', {}, val)
-          : el('input', {
-              class: 'fval', value: val, placeholder: hint?.ph || '—',
-              oninput: (ev) => { (e.fields ??= {})[key] = ev.target.value; save(); },
-            }),
+        readOnly ? factText(val) : factInput(key, val, hint),
         readOnly ? el('span') : el('button', {
           class: 'ghost small',
           title: suggested.includes(key) ? 'Hide this field on this entry (restore below)' : 'Remove field',
@@ -296,6 +330,7 @@ export function render(container, id) {
     }
     fieldsWrap.append(grid);
     if (!readOnly) {
+      fieldsWrap.append(entryNames);
       const shown = new Set(keys);
       const hiddenSuggested = suggested.filter((k) => hidden.has(k) && !shown.has(k));
       if (hiddenSuggested.length) {
@@ -384,19 +419,14 @@ export function render(container, id) {
   let lastYear = Number.isFinite(e.date?.year) ? e.date.year : null;
 
   /**
-   * A believable in-world year for a brand new date. NEVER the real-world year:
-   * seeding 2026 into a homebrew setting was the old behaviour and it is
-   * nonsense in every world this app is for.
+   * A believable in-world year for a brand new date. Never the real-world year
+   * in a homebrew setting: seeding 2026 there was the old behaviour. Only a
+   * world set in the modern day starts from it.
    */
-  function defaultYear() {
-    const cal = calOf();
-    if (Number.isFinite(cal?.todayDate?.year)) return cal.todayDate.year;
-    const ages = (cal?.ages || []).filter((a) => Number.isFinite(a.startYear));
-    if (ages.length) return Math.max(...ages.map((a) => a.startYear));
-    const years = [...state.entities.values()].filter((x) => isHistoric(x.date)).map((x) => x.date.year);
-    if (years.length) return Math.max(...years);
-    return 1;
-  }
+  const defaultYear = () => likelyYear(calOf(), [...state.entities.values()].map((x) => x.date), worldPeriod());
+
+  /** With the weekday, in a world that has them. */
+  const longDate = (d) => [weekdayName(d, calOf()), formatDate(d, calOf(), eraOf())].filter(Boolean).join(', ');
 
   function refreshDate() {
     dateWrap.innerHTML = '';
@@ -404,7 +434,7 @@ export function render(container, id) {
     if (readOnly) {
       // Was `e.date?.year != null`, which silently hid recurring dates (they have
       // no year by design). The formatted string is the honest test.
-      const shown = formatDate(e.date, cal, era);
+      const shown = longDate(e.date);
       if (shown) dateWrap.append(el('div', { class: 'small muted' }, `📅 ${shown}`));
       return;
     }
@@ -420,15 +450,17 @@ export function render(container, id) {
     const d = e.date;
     const recurs = isRecurring(d);
     const slots = slotsOf(cal);
-    const slotOf = () => (d.special
-      ? slots.find((s) => s.kind === 'special' && s.id === d.special)
-      : (d.month ? slots.find((s) => s.kind === 'month' && s.month === d.month) : null));
+    // the year decides how long a leap month is; "every year" gets the longest
+    const slotOf = () => {
+      const slot = slotsOf(cal, d.year).find((s) => (d.special ? s.kind === 'special' && s.id === d.special : !!d.month && s.kind === 'month' && s.month === d.month));
+      return slot ? { ...slot, days: isRecurring(d) ? slot.most : slot.days } : null;
+    };
 
     const readout = el('span', { class: 'cal-preview' });
     const hint = el('div', { class: 'small muted date-hint' });
 
     function refreshReadout() {
-      const main = formatDate(d, cal, era);
+      const main = longDate(d);
       const tail = !isRecurring(d) && d.endYear ? ` – ${formatYear(d.endYear, cal, era)}` : '';
       readout.textContent = main ? main + tail : '—';
     }
@@ -623,21 +655,21 @@ export function render(container, id) {
   // An empty block used to say "Click to write…" and nothing more, which is
   // useless in a fresh scaffold where five of them are stacked up. Naming the
   // section the block sits under turns each blank into an actual instruction.
+  const sectionOf = (idx) => e.blocks.slice(0, idx).findLast((b) => b.kind === 'heading');
   function emptyPrompt(idx) {
-    for (let j = idx - 1; j >= 0; j--) {
-      if (e.blocks[j].kind !== 'heading') continue;
-      const h = e.blocks[j].text?.trim();
-      return h ? `Write the ${h} section…` : 'Write here…';
-    }
-    return `Write about ${e.name?.trim() || 'this entry'}…`;
+    const section = sectionOf(idx), h = section?.text?.trim();
+    if (h && LIST_SECTIONS.test(h)) return `${h}, one to a line, with a box to tick…`;
+    return section ? (h ? (/^the /i.test(h) ? `Write t${h.slice(1)}…` : `Write the ${h} section…`) : 'Write here…') : `Write about ${e.name?.trim() || 'this entry'}…`;
   }
 
   function blockContentHtml(b, idx) {
     if (b.kind === 'statblock') return statblockHtml(b.stat, e.name);
-    if (b.kind === 'encounter') return encounterHtml(b);
+    if (b.kind === 'encounter') {
+      return encounterHtml(b.enc, (id) => { const m = getEntity(id); return m && (state.gm || !m.gmOnly) ? m : null; }, { gm: !readOnly });
+    }
     if (b.kind === 'sheet') {
       const sys = SHEET_SYSTEMS[b.system];
-      if (sys && sheetLayout(b.system) === 'familiar') {
+      if (sys && sheetLayout(b.system) === 'familiar' && fitsFamiliar(b.system, b.data)) {
         // CoC lists every skill with its base; that needs the catalog, which
         // loads once and then re-renders the blocks
         const catalog = b.system === 'coc7' ? sys.loadedData?.() : null;
@@ -647,41 +679,16 @@ export function render(container, id) {
       return sys ? sys.html(b.data, { gm: state.gm })
         : `<div class="notice warn">Unknown sheet system “${esc(b.system || '?')}” — from a newer MundusMaker?</div>`;
     }
-    if (b.kind === 'table') return randomTableHtml(b.table);
+    if (b.kind === 'table') return randomTableHtml(b.table, { inline: mdInline });
     // Placeholders are editor furniture. Empty text blocks never reach player
     // preview (refreshBlocks filters them out), but an *empty heading* over a
     // written section does — it must stay invisible there, exactly as before.
     const ph = (text) => (readOnly ? '' : `<span class="ph">${esc(text)}</span>`);
-    const body = b.text?.trim() ? mdToHtml(b.text) : '';
-    const inline = body.replace(/^<p>|<\/p>$/g, '');
-    if (b.kind === 'heading') return `<h3>${body ? inline : ph('Section heading…')}</h3>`;
-    if (b.kind === 'quote') return `<blockquote>${body ? inline : ph('Something said, sung or carved…')}</blockquote>`;
+    const written = !!b.text?.trim();
+    if (b.kind === 'heading') return `<h3>${written ? mdHeading(b.text) : ph('Section heading…')}</h3>`;
+    const body = written ? mdToHtml(b.text, { tick: !readOnly }) : '';
+    if (b.kind === 'quote') return `<blockquote>${body ? body.replace(/^<p>|<\/p>$/g, '') : ph('Something said, sung or carved…')}</blockquote>`;
     return body || `<p>${ph(emptyPrompt(idx))}</p>`;
-  }
-
-  function encounterHtml(b) {
-    const enc = b.enc || defaultEncounter();
-    // Same visibility rule as the export: a revealed encounter must not surface
-    // a GM-only creature's name (or its secret statblock's CR) in player preview.
-    const c = computeEncounter(enc, (id) => {
-      const m = getEntity(id);
-      return m && (state.gm || !m.gmOnly) ? m : null;
-    });
-    const rows = c.rows.map((r) => `<tr>
-      <td style="width:44px">${r.count}×</td>
-      <td>${r.entity ? `<a href="#/e/${esc(r.entity.id)}">${esc(r.displayName)}</a>` : esc(r.displayName)}</td>
-      <td style="width:70px" class="muted">CR ${esc(r.cr)}</td>
-      <td style="width:90px;text-align:right">${(r.xpEach * r.count).toLocaleString()} XP</td>
-    </tr>`).join('');
-    return `<div class="encounter">
-      <div class="enc-title">💀 Encounter <span class="enc-chip" style="background:${DIFFICULTY_COLORS[c.difficulty]}">${c.difficulty}</span></div>
-      ${c.rows.length ? `<table>${rows}</table>` : '<div class="muted small">Click to add monsters.</div>'}
-      <div class="enc-summary">
-        <span><b>${c.totalXp.toLocaleString()}</b> XP (×${c.multiplier} = <b>${c.adjustedXp.toLocaleString()}</b> adjusted)</span>
-        <span>party of ${esc(enc.partySize)} · level ${esc(enc.partyLevel)}</span>
-        <span>easy ${c.party.easy.toLocaleString()} · medium ${c.party.medium.toLocaleString()} · hard ${c.party.hard.toLocaleString()} · deadly ${c.party.deadly.toLocaleString()}</span>
-      </div>
-    </div>`;
   }
 
   // `editing` is what makes the mode change visible (accent ring + the toolbar
@@ -718,12 +725,12 @@ export function render(container, id) {
         done = n === node;
         return;
       }
-      if (n.nodeName === 'BR' || (/^(P|LI|UL|BLOCKQUOTE|H3)$/.test(n.nodeName) && before && !before.endsWith('\n'))) before += '\n';
+      if (n.nodeName === 'BR' || (/^(P|LI|UL|OL|TABLE|TR|TD|TH|BLOCKQUOTE|H3)$/.test(n.nodeName) && before && !before.endsWith('\n'))) before += '\n';
       n.childNodes.forEach((child, i) => { if (n === node && i === offset) done = true; walk(child); });
       if (n === node) done = true;
     };
     walk(content);
-    return { at: sourceCaret(b.text, before.replace(/\s/g, '').length, !before.trim() || /\s$/.test(before)), y: ev.clientY };
+    return { at: sourceCaret(b.text, before.replace(/\s/g, '').length, !before.trim() || /\s$/.test(before), b.kind === 'heading'), y: ev.clientY };
   }
 
   // Scroll so the caret's line sits at viewport height y. Where the caret is
@@ -772,19 +779,33 @@ export function render(container, id) {
       });
     }
     refreshRows();
+    const title = el('input', {
+      value: table.title || '', placeholder: 'Random encounter, Tavern rumor…',
+      oninput: (ev) => { table.title = ev.target.value; save(); },
+    });
+    const pasted = el('textarea', { rows: 6, 'aria-label': 'Rows to add, one per line', placeholder: 'One result per line. Numbers become weights:\n1-3  2d4 giant rats\n4-5  A locked door\n6  {Treasure}' });
+    const pasteBox = el('div', { class: 'rt-paste', hidden: true }, pasted, el('div', { class: 'row' },
+      el('button', { type: 'button', class: 'small', onclick: () => {
+        const found = parseTableText(pasted.value);
+        if (!found.rows.length) return;
+        table.rows = [...table.rows.filter((r) => String(r.text).trim()), ...found.rows];
+        if (found.title && (!table.title?.trim() || table.title === 'Random table')) table.title = title.value = found.title;
+        pasted.value = ''; pasteBox.hidden = true;
+        save(); refreshRows();
+        toast(`${found.rows.length} ${found.rows.length === 1 ? 'row' : 'rows'} added`);
+      } }, 'Add these rows')));
     form.append(
-      el('label', { class: 'field-row' }, el('span', {}, 'Table title'), el('input', {
-        value: table.title || '', placeholder: 'Random encounter, Tavern rumor…',
-        oninput: (ev) => { table.title = ev.target.value; save(); },
-      })),
+      el('label', { class: 'field-row' }, el('span', {}, 'Table title'), title),
       el('div', { class: 'muted small', style: 'margin:8px 0 5px' },
-        'Weight is relative: a row weighted 3 is three times as likely as one weighted 1. Weight 0 keeps a row without rolling it.'),
-      rowsWrap,
+        'Weight is relative: a row weighted 3 is three times as likely as one weighted 1. Weight 0 keeps a row without rolling it. '
+        + 'Dice in a result are rolled for you (“2d6 wolves”), {Another table} rolls that table too, and [[links]] work.'),
+      rowsWrap, pasteBox,
       el('div', { class: 'row', style: 'margin-top:8px' },
         el('button', {
           type: 'button', class: 'ghost small',
           onclick: () => { table.rows.push({ weight: 1, text: '' }); save(); refreshRows(); },
         }, '+ Add row'),
+        el('button', { type: 'button', class: 'ghost small', onclick: () => { pasteBox.hidden = !pasteBox.hidden; if (!pasteBox.hidden) pasteBox.querySelector('textarea').focus(); } }, 'Paste a list…'),
         el('span', { class: 'spacer' }),
         el('button', { type: 'button', class: 'primary', onclick: () => { save(); refreshBlocks(); } }, 'Done')));
     const content = blockNode.querySelector('.block-content');
@@ -811,58 +832,8 @@ export function render(container, id) {
 
   // --- encounter editor ---
   function editEncounter(b, blockNode) {
-    const enc = (b.enc ??= defaultEncounter());
-    const form = el('div', { class: 'enc-form sb-form' });
-
-    const candidates = () => visibleEntities()
-      .filter((x) => x.blocks?.some((bl) => bl.kind === 'statblock') || ['creature', 'npc'].includes(x.type))
-      .sort((a, b2) => compareNames(a.name, b2.name));
-
-    const rowsWrap = el('div', {});
-    function refreshRows() {
-      rowsWrap.innerHTML = '';
-      (enc.rows ??= []).forEach((row, i) => {
-        const manual = !row.to;
-        rowsWrap.append(el('div', { class: 'enc-row' },
-          el('input', {
-            class: 'cnt', type: 'number', min: 1, value: row.count || 1,
-            oninput: (ev) => { row.count = Number(ev.target.value) || 1; save(); },
-          }),
-          el('select', {
-            onchange: (ev) => { row.to = ev.target.value || null; save(); refreshRows(); },
-          },
-            el('option', { value: '' }, '— manual entry —'),
-            candidates().map((x) => el('option', { value: x.id, selected: x.id === row.to }, x.name))),
-          manual ? el('input', {
-            class: 'manual', placeholder: 'Name', value: row.name || '',
-            oninput: (ev) => { row.name = ev.target.value; save(); },
-          }) : null,
-          manual ? el('input', {
-            class: 'cnt', placeholder: 'CR', value: row.cr || '', title: 'Challenge rating, e.g. 1/4 or 5',
-            oninput: (ev) => { row.cr = ev.target.value; save(); },
-          }) : null,
-          el('button', { class: 'ghost', onclick: () => { enc.rows.splice(i, 1); save(); refreshRows(); } }, '✕')));
-      });
-      rowsWrap.append(el('button', {
-        class: 'ghost small',
-        onclick: () => { enc.rows.push({ to: null, name: '', cr: '', count: 1 }); save(); refreshRows(); },
-      }, '+ Add monster'));
-    }
-    refreshRows();
-
-    form.append(
-      el('div', { class: 'fr' },
-        el('label', {}, 'Party'),
-        el('input', { type: 'number', min: 1, max: 10, value: enc.partySize, oninput: (ev) => { enc.partySize = Number(ev.target.value) || 4; save(); } }),
-        el('span', { class: 'muted small' }, 'characters of level'),
-        el('input', { type: 'number', min: 1, max: 20, value: enc.partyLevel, oninput: (ev) => { enc.partyLevel = Number(ev.target.value) || 1; save(); } })),
-      rowsWrap,
-      el('div', { class: 'row', style: 'margin-top:10px' },
-        el('button', { class: 'primary', onclick: () => { save(); refreshBlocks(); } }, 'Done'),
-        el('span', { class: 'muted small' }, 'CR is read from each entry’s statblock; manual rows take any CR.')));
-
-    const content = blockNode.querySelector('.block-content');
-    content.replaceWith(el('div', { class: 'block-content' }, form));
+    blockNode.querySelector('.block-content').replaceWith(el('div', { class: 'block-content' },
+      encounterEditor(b, { save, done: () => refreshBlocks() })));
   }
 
   // --- plain text editor with [[ autocomplete ---
@@ -870,7 +841,9 @@ export function render(container, id) {
   // caret goes there, and its line stays under the finger.
   function editBlock(b, blockNode, place = null) {
     const ta = el('textarea', { spellcheck: 'false' });
-    ta.value = b.text || '';
+    // a section of steps or loose threads starts with its first box ready
+    const starter = !b.text?.trim() && b.kind === 'text' && LIST_SECTIONS.test(sectionOf(e.blocks.indexOf(b))?.text?.trim() || '') ? '- [ ] ' : '';
+    ta.value = b.text || starter;
     const content = blockNode.querySelector('.block-content');
     const holder = el('div', { class: 'block-content' }, ta);
     content.replaceWith(holder);
@@ -895,11 +868,12 @@ export function render(container, id) {
     // closes on pointerdown (see below) and some browsers also fire blur when
     // the focused textarea is torn out of the DOM, so commit can be reached
     // twice for a single close.
-    let closed = false;
+    // `holding` keeps it open while the file dialog has the focus.
+    let closed = false, holding = false;
     const commit = () => {
-      if (closed) return;
+      if (closed || holding) return;
       closed = true;
-      b.text = ta.value;
+      b.text = ta.value === starter ? '' : ta.value;
       save();
       refreshBlocks();
       refreshBacklinksSoon();
@@ -977,6 +951,33 @@ export function render(container, id) {
       ta.setSelectionRange(from, from + body.length);
     });
 
+    // ---- pictures in the text ----
+    // Stored with the world like a portrait; the text only names the file.
+    async function addPicture(file) {
+      if (!file) return;
+      const world = state.worldId;
+      try {
+        const pic = await uploadPicture(file, e.id);
+        if (state.worldId !== world) return;
+        const alt = file.name.replace(/\.[^.]*$/, '').replace(/[\][()_*`-]+/g, ' ').replace(/\s+/g, ' ').trim();
+        const mark = `![${/^(image|picture)?$/i.test(alt) ? 'picture' : alt}](${pic.url})`;
+        if (closed) { b.text = `${b.text ? `${b.text.trimEnd()}\n` : ''}${mark}`; save(); refreshBlocks(); } // Done was pressed meanwhile
+        else {
+          // a picture gets a line of its own, except inside a table row
+          const before = ta.value.slice(0, ta.selectionStart), after = ta.value.slice(ta.selectionEnd), row = /(^|\n)\|[^\n]*$/.test(before);
+          insertText(`${row || !before || before.endsWith('\n') ? '' : '\n'}${mark}${row || !after || after.startsWith('\n') ? '' : '\n'}`);
+        }
+        if (pic.shrunk) toast('That picture was very large, so a smaller copy was stored.');
+      } catch (err) { toast(err.message || 'The picture could not be stored.', 6000); }
+    }
+    const pickPicture = async () => {
+      holding = true;
+      let file;
+      try { file = await choosePicture(); } finally { holding = false; }
+      if (!closed) ta.focus();
+      await addPicture(file);
+    };
+
     // ---- formatting help at the point of editing ----
     // Every chip inserts exactly the markup it shows, so the row is the
     // cheatsheet and the toolbar at once. The full guide stays in Help; resist
@@ -989,6 +990,10 @@ export function render(container, id) {
       btn.addEventListener('pointerdown', (ev) => { ev.preventDefault(); run(); });
       return btn;
     };
+    // A file dialog only opens from a real click, so this one waits for it and
+    // keeps the focus where it is meanwhile.
+    const pictureChip = el('button', { class: 'fmt-chip', title: 'Put a picture in the text. You can also paste one or drop it here', onclick: pickPicture }, '🖼 picture');
+    pictureChip.addEventListener('mousedown', (ev) => ev.preventDefault());
     const done = el('button', { class: 'fmt-done', title: 'Finish editing (Esc does the same)' }, 'Done');
     done.addEventListener('pointerdown', (ev) => { ev.preventDefault(); commit(); });
     const more = el('a', { class: 'fmt-more', href: '#/help', title: 'The full guide to links, dice and secrets' }, 'More…');
@@ -1003,9 +1008,11 @@ export function render(container, id) {
       }),
       chip('**bold**', 'Bold', () => wrapSel('**', '**')),
       chip('*italic*', 'Italic', () => wrapSel('*', '*')),
-      chip('- list', 'Bullet list', () => prefixLines('- ')),
+      chip('- list', 'Bullet list. Enter starts the next item; Enter on an empty item ends the list', () => prefixLines('- ')),
+      chip('- [ ] to do', 'A box you can tick on the page, without opening the editor', () => prefixLines('- [ ] ')),
       chip('> quote', 'Quoted line', () => prefixLines('> ')),
       chip('2d6+3', 'Dice written like this become clickable rolls', () => insertText('2d6+3')),
+      pictureChip,
       more,
       el('span', { class: 'spacer' }),
       done);
@@ -1025,6 +1032,27 @@ export function render(container, id) {
         if (ev.key === 'Escape') { ev.preventDefault(); closeAc(); return; }
       }
       if (ev.key === 'Escape') ta.blur();
+    });
+    // Enter in a list starts the next item. execCommand keeps the browser's own
+    // undo working and fires the input event that saves.
+    ta.addEventListener('beforeinput', (ev) => {
+      if (ev.inputType !== 'insertLineBreak' || ta.selectionStart !== ta.selectionEnd || b.kind === 'heading') return;
+      const next = nextLine(ta.value, ta.selectionStart);
+      if (!next) return;
+      ev.preventDefault();
+      if (next.drop) ta.setSelectionRange(...next.drop);
+      if (!document.execCommand(next.drop ? 'delete' : 'insertText', false, next.insert)) insertText(next.insert || '');
+    });
+    ta.addEventListener('paste', (ev) => {
+      const file = ev.clipboardData && !ev.clipboardData.getData('text/plain') ? pictureIn(ev.clipboardData.files) : null;
+      if (file) { ev.preventDefault(); addPicture(file); }
+    });
+    ta.addEventListener('dragover', (ev) => { if ([...ev.dataTransfer.types].includes('Files')) ev.preventDefault(); });
+    ta.addEventListener('drop', (ev) => {
+      if (!ev.dataTransfer.files.length) return;
+      ev.preventDefault();
+      const file = pictureIn(ev.dataTransfer.files);
+      if (file) addPicture(file); else toast('Drop a PNG, JPEG, WebP or GIF picture.');
     });
     ta.addEventListener('blur', commit);
   }
@@ -1207,7 +1235,7 @@ export function render(container, id) {
           catch (err) { toast(err.message); }
         };
         node.append(el('div', { class: 'sheet-actions row' },
-          el('span', { class: 'small muted', title: KEY_HINT }, 'Character sheet ', el('span', { 'aria-hidden': 'true' }, '⌨')), el('span', { class: 'spacer' }), FAMILIAR_SYSTEMS.includes(b.system) ? layout : null, format,
+          el('span', { class: 'small muted', title: KEY_HINT }, 'Character sheet ', el('span', { 'aria-hidden': 'true' }, '⌨')), el('span', { class: 'spacer' }), FAMILIAR_SYSTEMS.includes(b.system) && fitsFamiliar(b.system, b.data) ? layout : null, format,
           !e.gmOnly && !b.secret ? el('button', { class: 'small', onclick: () => print(false) }, 'Player sheet PDF') : null,
           state.gm ? el('button', { class: 'small', onclick: () => print(true) }, '🔒 GM sheet PDF') : null,
           state.gm || (!e.gmOnly && !b.secret) ? el('button', {
@@ -1228,6 +1256,7 @@ export function render(container, id) {
             class: 'bc-edit', title: 'Edit this block — clicking its text does the same',
             onclick: () => openEditor(b, node),
           }, '✏️ Edit'),
+          b.kind === 'statblock' ? ctrlBtn({ title: 'Plays this creature a thousand times against a template party, level by level', onclick: () => openFightTest({ stat: b.stat, name: b.stat?.name || e.name }) }, '🎲 Test it') : null,
           // A named picker, not the old ¶ cycle button: all three styles are
           // visible, the current one is marked, and there is no "click it three
           // more times to get back to text".
@@ -1278,16 +1307,20 @@ export function render(container, id) {
           if (b.kind === 'table' && rollBtn) {
             ev.preventDefault();
             ev.stopPropagation();
-            const picked = rollRandomTable(b.table);
+            const picked = rollTable(b.table, { find: tableFinder(visibleEntities(), { gm: state.gm, first: e }) });
             const result = content.querySelector('[data-table-result]');
             if (result) {
               result.classList.remove('muted');
-              result.textContent = picked ? `🎲 ${picked.text}` : 'No enabled rows to roll.';
+              result.innerHTML = tableResultHtml(picked, mdInline);
             }
             return;
           }
           if (readOnly) return;
+          if (ev.target.closest('[data-test-encounter]')) { openFightTest({ enc: b.enc }); return; }
+          if (ev.target.closest('[data-run-encounter]')) { b.id ??= uid(); wantEncounter(e.id, b.id); }
           if (ev.target.closest('a')) return; // let links navigate
+          const ticked = tickBox(b.text, ev.target);
+          if (ticked != null) { b.text = ticked; save(); return; }
           if (b.kind === 'sheet') {
             // dots and damage boxes edit in place; the roll bar is left alone
             if (ev.target.closest('select, .sheet-rollbar')) return;
@@ -1480,7 +1513,7 @@ export function render(container, id) {
     for (const { src, secret, crossScale } of mapRefs) {
       backWrap.append(el('div', { class: 'backlink-item' },
         el('span', { style: 'margin-right:6px' }, '📍'),
-        el('a', { href: `#/map/${src.id}` }, crossScale ? `Linked from a settlement on ${src.name}` : `Marked on the map of ${src.name}`),
+        el('a', { href: `#/map/${src.id}` }, crossScale ? `A place on the map of ${src.name}` : `Marked on the map of ${src.name}`),
         secret ? el('span', { class: 'rel-secret-mark' }, '🔒') : null));
     }
   }
@@ -1520,7 +1553,7 @@ export function render(container, id) {
     if (e.map) {
       const thumb = el('canvas', { style: 'width:100%;border-radius:6px;cursor:pointer', title: 'Open map editor' });
       const hiddenLinkIds = hiddenOverlayLinkIds(e.map, state.entities.values());
-      setTimeout(() => renderThumbnail(thumb, e.map, 760, { gm: state.gm, hiddenLinkIds }), 0);
+      setTimeout(() => mapReady(e.map).then(() => renderThumbnail(thumb, e.map, 760, { gm: state.gm, hiddenLinkIds })), 0);
       thumb.addEventListener('click', () => { location.hash = `#/map/${e.id}`; });
       mapWrap.append(thumb,
         el('div', { class: 'row', style: 'margin-top:8px' },
@@ -1529,7 +1562,8 @@ export function render(container, id) {
           readOnly ? null : el('button', {
             class: 'ghost danger small',
             onclick: () => {
-              if (!confirm('Remove this map from the entry? The generated terrain can be recreated from its seed, but markers and edits will be lost.')) return;
+              if (!confirm(e.map.kind === 'image' ? 'Remove this map from the entry? Its markers, labels and notes on the picture will be lost.'
+                : 'Remove this map from the entry? The generated terrain can be recreated from its seed, but markers and edits will be lost.')) return;
               e.map = null; save(); refreshMap();
             },
           }, 'Remove map')));
@@ -1537,8 +1571,14 @@ export function render(container, id) {
       mapWrap.append(el('div', { class: 'row' },
         mapChoices().map((choice) =>
           el('button', {
-            onclick: () => {
-              e.map = newMapFrom(choice.value);
+            onclick: async () => {
+              if (choice.kind === 'image') {
+                try {
+                  const made = await mapFromPicture();
+                  if (!made || getEntity(e.id) !== e) return;
+                  e.map = made.map;
+                } catch (err) { toast(err.message || 'The picture could not be stored.', 6000); return; }
+              } else e.map = newMapFrom(choice.value, state.world, worldPeriod());
               save();
               location.hash = `#/map/${e.id}`;
             },
@@ -1550,7 +1590,7 @@ export function render(container, id) {
   // Both surfaces use the same GM-only tracker and session data.
   const trackerWrap = !readOnly && e.type === 'session'
     ? el('div', {}, el('p', { class: 'small' }, el('a', { href: `#/encounter/${encodeURIComponent(e.id)}` }, 'Open Encounter tab →')),
-      sessionTracker(e, { compact: true }).element) : null;
+      sessionTracker(e, { compact: true, onBlocks: () => refreshBlocks() }).element) : null;
 
   // ---------- assemble ----------
   function card(titleText, node, extra) {

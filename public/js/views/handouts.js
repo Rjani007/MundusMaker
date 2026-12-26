@@ -4,6 +4,7 @@ import { api } from '../api.js';
 import { HANDOUT_KINDS, PAGE_SIZES, ROLES, initializeHandout, presentation } from '../handouts/handoutcore.js';
 import { prepareHandouts, drawHandoutPage, handoutPdf, handoutImages, zipImages } from '../handouts/output.js';
 import { openCardPicker } from './cardpicker.js';
+import { mapLevels } from '../projection.js';
 
 const field = (label, input) => { input.setAttribute('aria-label', label); return el('label', { class: 'handout-field' }, el('span', {}, label), input); };
 function select(options, value, onchange, label) {
@@ -156,11 +157,15 @@ export function render(container,id) {
       const frag=()=>entity.handout.map||{},crop=()=>({x:0,y:0,w:1,h:1,...(frag().crop||{})});
       const setMap=patch=>{if(!editCurrent())return;entity.handout.map={...frag(),...patch};save();};
       const slider=(label,key)=>field(label,el('input',{type:'range',min:0,max:100,step:1,value:Math.round(crop()[key]*100),oninput:ev=>setMap({crop:{...crop(),[key]:Number(ev.target.value)/100}})}));
+      const floorField=el('div',{});
+      const syncFloors=()=>{const m=getEntity(frag().id)?.map,floors=m?mapLevels(m,false):[];
+        floorField.replaceChildren(floors.length>1?field('Floor',select(Object.fromEntries(floors.map(f=>[f.level,f.name])),String(frag().level||0),v=>setMap({level:Number(v)}))):'');};
+      syncFloors();
       editor.append(el('details',{class:'handout-section',open:true},el('summary',{},'Map fragment'),
         el('p',{class:'muted small'},'Drawn from the player version of the map: secret markers and links to hidden entries never appear.'),
-        field('Map',select({'':'Choose a map',...Object.fromEntries(maps.map(e=>[e.id,`${e.gmOnly?'GM-only · ':''}${e.name}`]))},frag().id||'',v=>setMap({id:v||null}))),
+        field('Map',select({'':'Choose a map',...Object.fromEntries(maps.map(e=>[e.id,`${e.gmOnly?'GM-only · ':''}${e.name}`]))},frag().id||'',v=>{setMap({id:v||null,level:0});syncFloors();})),
         el('div',{class:'handout-style-grid'},slider('Left %','x'),slider('Top %','y'),slider('Width %','w'),slider('Height %','h')),
-        field('Level',el('input',{type:'number',min:1,max:5,value:(frag().level||0)+1,onchange:ev=>setMap({level:Math.max(0,Number(ev.target.value)-1)})}))));
+        floorField));
     }
     const writing=el('div',{class:'handout-writing'});
     function refreshWriting(){

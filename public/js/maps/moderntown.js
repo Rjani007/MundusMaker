@@ -10,14 +10,21 @@
 // place names come from original tables; GM overrides (map.streetNames,
 // map.placeNames) apply after generation, and map keys still anchor to the
 // generated names.
+//
+// `params.years === '1920s'` (`old` below) builds the same place a century ago:
+// the same grid, water and railway, with the landmarks, lots and names in
+// twenties.js, streets that give out raggedly into farmland instead of rings
+// of cul-de-sacs, no parking lots and a streetcar. Without the key nothing in
+// today's town changes.
 
 import { makeRng, makeFbm, clamp } from '../util.js';
+import { inTwenties, landmarkNamer, OLD_LANDMARKS, OLD_LOTS, oldStreetNames, oldDistrictNames, oldParkName } from './twenties.js';
 
 const W = 900, H = 640, C = 2, GW = W / C, GH = H / C;
 
 // 'tensor' (Metro, 1.9.1) is built by tensorcity.js; town.js routes it there, and 'auto' never picks it
 export const MODERN_LAYOUTS = { auto: 'Surprise me', grid: 'Downtown grid', sprawl: 'Suburban sprawl', waterfront: 'Waterfront city', river: 'River town', tensor: 'Metro (tensor-field streets)' };
-export const MODERN_THEMES = { day: 'Day', night: 'Night' };
+export const MODERN_THEMES = { day: 'Day', night: 'Night', atlas: 'Old atlas' };
 export const MODERN_USES = { downtown: 'Downtown', residential: 'Homes and apartments', suburban: 'Suburbs', industrial: 'Industry', civic: 'Civic', parkland: 'Parks', waterfront: 'Waterfront' };
 
 // ---------- original name tables (shared with tensorcity.js) ----------
@@ -58,7 +65,7 @@ function segDist(px, py, pts) {
   return best;
 }
 /** Split a sampled polyline into the runs where keep(x, y) holds. */
-function runs(pts, keep, min = 3) {
+export function runs(pts, keep, min = 3) {
   const out = []; let cur = [];
   for (const p of pts) {
     if (keep(p[0], p[1])) cur.push(p);
@@ -77,7 +84,8 @@ export function buildModernTown(map) {
   // waterfront, a riverside one a river, unless the GM picked a layout
   const hinted = p.layout === 'coastal' ? 'waterfront' : p.layout === 'riverside' ? 'river' : null;
   const autoLayout = pick.pick(['grid', 'sprawl', 'waterfront', 'river']);
-  const layout = MODERN_LAYOUTS[p.modernLayout] && p.modernLayout !== 'auto' ? p.modernLayout : hinted || autoLayout;
+  const chosen = MODERN_LAYOUTS[p.modernLayout] && p.modernLayout !== 'auto' ? p.modernLayout : hinted || autoLayout;
+  const old = inTwenties(map.params), layout = old && chosen === 'sprawl' ? 'grid' : chosen;
   const rng = makeRng(`${map.seed}:modern:streets`);
   const noise = makeFbm(`${map.seed}:modern:water`, 4);
 
@@ -119,10 +127,13 @@ export function buildModernTown(map) {
     return pts;
   };
   // arterials cross water on bridges; everything else stops at the bank
-  const addRoad = (pts, cls, { bridge = false, inGrid = false, family = null, k = 0 } = {}) => {
-    const keep = (x, y) => onMap(x, y, 2) && (bridge ? !(water?.kind === 'sea' && wet(x, y, 8)) : !wet(x, y, 8)) && (!inGrid || ellipse(x, y) <= 1);
+  // `reach` lets a street of the 1920s run past the edge of the grid or stop
+  // short of it, `way` says which pieces are one road, and `edge` is how far
+  // from the map's edge it ends
+  const addRoad = (pts, cls, { bridge = false, inGrid = false, family = null, k = 0, reach = null, way = null, edge = old ? -12 : 2 } = {}) => {
+    const keep = (x, y) => onMap(x, y, edge) && (bridge ? !(water?.kind === 'sea' && wet(x, y, 8)) : !wet(x, y, 8)) && (!inGrid || ellipse(x, y) <= (reach ? reach(x, y) : 1));
     for (const r of runs(pts, keep)) {
-      roads.push({ pts: r, cls, ...(family ? { family, k } : {}) });
+      roads.push({ pts: r, cls, ...(family ? { family, k } : {}), ...(way ? { way } : {}) });
       if (bridge && water?.kind === 'river') {
         for (let i = 1; i < r.length; i++) {
           const a = r[i - 1], b = r[i];
@@ -138,24 +149,27 @@ export function buildModernTown(map) {
   addRoad(line(-1400, 0, 1400, 0), 'arterial', { bridge: true });
   addRoad(line(0, -1400, 0, 1400), 'arterial', { bridge: true });
   const n = Math.ceil(R * 1.15 / block) + 1;
+  const additions = old && makeRng(`${map.seed}:modern:additions`);
+  const ragged = (axis) => { const ends = [additions.range(0.9, 1.42), additions.range(0.9, 1.42)]; return (x, y) => ends[toUV(x, y)[axis] > 0 ? 1 : 0]; };
+  const most = old ? [0, 1, 3, 99, 99, 99][size] : 99; // a hamlet of the 1920s is a crossroads and a few lanes
   for (let k = -n; k <= n; k++) {
-    if (!k) continue;
-    const cls = k % 3 === 0 ? 'collector' : 'local';
-    addRoad(line(k * block, -R * 0.9, k * block, R * 0.9), cls, { inGrid: true, bridge: cls === 'collector', family: 'u', k });
-    addRoad(line(-R * 1.2, k * block, R * 1.2, k * block), cls, { inGrid: true, bridge: cls === 'collector', family: 'v', k });
+    if (!k || Math.abs(k) > most) continue;
+    const cls = k % 3 === 0 ? 'collector' : 'local', far = old ? 1.35 : 1;
+    addRoad(line(k * block, -R * 0.9 * far, k * block, R * 0.9 * far), cls, { inGrid: true, bridge: cls === 'collector', family: 'u', k, reach: old && ragged(1) });
+    addRoad(line(-R * 1.2 * far, k * block, R * 1.2 * far, k * block), cls, { inGrid: true, bridge: cls === 'collector', family: 'v', k, reach: old && ragged(0) });
   }
   // a boulevard skirting the older town
   {
     const off = -(R * 0.82 + 60), wob = rng.range(0, 6), pts = [];
     for (let u = -1400; u <= 1400; u += 6) pts.push(toXY(u, off + Math.sin(u / 160 + wob) * 18));
-    addRoad(pts, 'arterial', { bridge: true });
+    addRoad(pts, old ? 'collector' : 'arterial', { bridge: true, way: old && 'round' });
   }
   if (water?.kind === 'sea') {
     const pts = []; for (let x = 0; x <= W; x += 6) pts.push([x, water.shoreAt(x) - 22]);
-    addRoad(pts, 'collector');
+    addRoad(pts, 'collector', { way: old && 'shore' });
   }
   // suburbs: broken rings of curving collectors with cul-de-sacs off them
-  const culdesacs = [];
+  const culdesacs = [], built = roads.length;
   const ringPhase = rng.range(0, 6);
   for (let ring = 0; ring < Math.min(3, size); ring++) {
     const r = R * (1.28 + ring * 0.42) + 20;
@@ -167,7 +181,7 @@ export function buildModernTown(map) {
       pts.push(toXY(Math.cos(t) * rr * 1.1, Math.sin(t) * rr * 0.82));
     }
     const before = roads.length;
-    addRoad(pts, ring ? 'local' : 'collector');
+    addRoad(pts, ring ? 'local' : 'collector', { edge: 2 });
     // lanes off each ring segment
     for (const road of roads.slice(before)) {
       for (let i = 6; i < road.pts.length - 6; i += 11) {
@@ -187,20 +201,23 @@ export function buildModernTown(map) {
       }
     }
   }
+  // nobody had built them yet; they are drawn all the same, so the roads and
+  // the railway that follow lie where they do today
+  if (old) { roads.length = built; culdesacs.length = 0; }
   // two diagonal connectors from the grid to the edge of town
   for (const a of [Math.PI / 4 + rng.range(-0.2, 0.2), Math.PI * 1.25 + rng.range(-0.2, 0.2)]) {
     const pts = [];
     for (let r = R * 0.95; r < 1300; r += 6) pts.push(toXY(Math.cos(a) * r * 1.1, Math.sin(a) * r * 0.82));
-    addRoad(pts, 'collector', { bridge: true });
+    addRoad(pts, 'collector', { bridge: true, way: old && `out${Math.round(a)}` });
   }
 
   // ---------- rail ----------
   let rail = null, station = null;
-  if (size >= 2) {
+  if (size >= 2 || old) {
     const side = rng.chance(0.5) ? 1 : -1, ra = angle + rng.range(0.35, 0.6) * side, off = (R * 0.5 + 30) * side;
     const nx = -Math.sin(ra), ny = Math.cos(ra), ox = center.x + nx * off, oy = center.y + ny * off, pts = [];
     for (let t = -1400; t <= 1400; t += 6) pts.push([ox + Math.cos(ra) * t, oy + Math.sin(ra) * t]);
-    const rails = runs(pts, (x, y) => onMap(x, y, 0) && !(water?.kind === 'sea' && wet(x, y, 10)), 10);
+    const rails = runs(pts, (x, y) => onMap(x, y, old ? -12 : 0) && !(water?.kind === 'sea' && wet(x, y, 10)), 10);
     if (rails.length) {
       rail = { pts: rails.sort((a, b) => b.length - a.length)[0] };
       let best = null, bd = Infinity;
@@ -256,7 +273,7 @@ export function buildModernTown(map) {
   const districtAt = (x, y) => {
     const e = ellipse(x, y);
     if (distToWater(x, y) < 50) return 'waterfront';
-    if (distToRail(x, y) < 85 && e > 0.55) return 'industrial';
+    if (old ? size > 1 && distToRail(x, y) < 20 + size * 13 && e > 0.55 && e < 2.2 : distToRail(x, y) < 85 && e > 0.55) return 'industrial';
     if (e < 0.42) return 'downtown';
     if (e < 1) return 'residential';
     return 'suburban';
@@ -290,11 +307,16 @@ export function buildModernTown(map) {
         const [ax, ay] = road.pts[j - 1], [bx, by] = road.pts[j], rot = Math.atan2(by - ay, bx - ax);
         for (const side of [-1, 1]) {
           const off = HALF[road.cls] + CLEAR + setback + h / 2, x = bx - Math.sin(rot) * off * side, y = by + Math.cos(rot) * off * side;
-          if (predicate.where(x, y)) found.push({ x, y, rot, score: predicate.score(x, y) });
+          if (predicate.where(x, y)) found.push({ x, y, rot, side, score: predicate.score(x, y) });
         }
       }
     }
     return found.sort((a, b) => a.score - b.score);
+  };
+  // the ground beside the tracks, on the side facing the middle of town
+  const trackside = () => {
+    const toward = Math.sign((center.x - station.x) * -Math.sin(station.rot) + (center.y - station.y) * Math.cos(station.rot)) || 1;
+    return [14, 20, 28].map((off) => ({ x: station.x - Math.sin(station.rot) * off * toward, y: station.y + Math.cos(station.rot) * off * toward, rot: station.rot }));
   };
   const LANDMARKS = [
     ['cityhall', 1, 'civic', 34, 26, { roads: ['arterial', 'collector', 'local'], where: (x, y) => ellipse(x, y) < 0.5, score: (x, y) => Math.hypot(x - center.x, y - center.y) }],
@@ -310,17 +332,15 @@ export function buildModernTown(map) {
     ['marina', 1, 'waterfront', 20, 12, { roads: ['collector', 'arterial', 'local'], where: (x, y) => distToWater(x, y) < 60, score: (x, y) => distToWater(x, y) + Math.hypot(x - center.x, y - center.y) * 0.05 }],
     ['warehouse', 2, 'industrial', 50, 30, { roads: ['collector', 'local', 'arterial'], where: (x, y) => districtAt(x, y) === 'industrial', score: (x, y) => distToRail(x, y) + civic.range(0, 4) }],
   ];
-  for (const [kind, minSize, use, w, h, predicate] of LANDMARKS) {
+  for (const [kind, minSize, use, w, h, predicate] of old ? [] : LANDMARKS) {
     const name = landmarkNames[kind](placeNames); // drawn for every kind, so names never shift
     if (size < minSize) continue;
     let spot = null;
     if (kind === 'station') {
       if (!station) continue;
-      const toward = Math.sign((center.x - station.x) * -Math.sin(station.rot) + (center.y - station.y) * Math.cos(station.rot)) || 1;
-      for (const off of [14, 20, 28]) {
-        const x = station.x - Math.sin(station.rot) * off * toward, y = station.y + Math.cos(station.rot) * off * toward;
-        const cells = cellsFor(x, y, w, h, station.rot);
-        if (cells) { spot = { x, y, rot: station.rot, cells }; break; }
+      for (const c of trackside()) {
+        const cells = cellsFor(c.x, c.y, w, h, c.rot);
+        if (cells) { spot = { ...c, cells }; break; }
       }
     } else {
       if (kind === 'marina' && !water) continue;
@@ -350,6 +370,47 @@ export function buildModernTown(map) {
     }
   }
 
+  // the 1920s: twenties.js says what stands where, and landmarks keep apart
+  // so that each has room for its name
+  const apart = (x, y) => buildings.reduce((s, b) => s + Math.max(0, 1 - Math.hypot(b.x - x, (b.y - y) * 1.6) / 95), 0) * 0.4;
+  const spotFor = ({ e: [from, to], want = 0, near, roads: need = ['arterial', 'collector', 'local'] }) => ({
+    roads: need,
+    where: (x, y) => { const e = ellipse(x, y); return e >= from && e <= to && (near !== 'water' || distToWater(x, y) < 60) && (near !== 'rail' || distToRail(x, y) < 110); },
+    score: (x, y) => apart(x, y) + civic.range(0, 0.06) + (near === 'water' ? distToWater(x, y) / 60 + Math.hypot(x - center.x, y - center.y) / 500
+      : near === 'rail' ? distToRail(x, y) / 90 : Math.abs(ellipse(x, y) - want) + (near === 'station' && station ? Math.hypot(x - station.x, y - station.y) / 250 : 0)),
+  });
+  // the depot stands anywhere along the tracks it fits, the nearer the middle
+  // of town the better
+  const depots = (h) => (!rail ? [] : rail.pts.map(([x, y]) => [Math.hypot(x - center.x, y - center.y), x, y]).sort((a, b) => a[0] - b[0]).flatMap(([, x, y]) => {
+    const { rot } = station, toward = Math.sign((center.x - x) * -Math.sin(rot) + (center.y - y) * Math.cos(rot)) || 1;
+    return wet(x, y, 14) ? [] : [toward, -toward].map((side) => ({ x: x - Math.sin(rot) * (9 + h / 2) * side, y: y + Math.cos(rot) * (9 + h / 2) * side, rot, stop: { x, y, rot } }));
+  }));
+  const oldName = landmarkNamer(placeNames, size);
+  const raise = (kind, use, w, h, at, name) => {
+    const ground = at?.ground;
+    for (const c of at ? frontage(spotFor(at), w, h, use === 'downtown' ? 0.5 : ground ? 7 : 3) : depots(h)) {
+      const cells = cellsFor(c.x, c.y, w + 2, h + 2, c.rot);
+      if (!cells) continue;
+      if (ground) { // its land lies behind it, away from the road
+        const off = (h + ground[1]) / 2 + 4, x = c.x - Math.sin(c.rot) * off * c.side, y = c.y + Math.cos(c.rot) * off * c.side;
+        const land = cellsFor(x, y, ground[0], ground[1], c.rot);
+        if (!land) continue;
+        take(land);
+        fields.push({ x, y, w: ground[0], h: ground[1], rot: c.rot, kind: ground[2], crop: 0 });
+      }
+      take(cells);
+      if (c.stop) station = c.stop;
+      buildings.push({ x: c.x, y: c.y, w, h, rot: c.rot, use, landmark: name, landmarkKind: kind });
+      return true;
+    }
+    return false;
+  };
+  for (const [kind, from, to, use, w, h, at] of old ? OLD_LANDMARKS : []) {
+    const name = oldName(kind);
+    if (size < from || size > to || (at?.near === 'water' && !water) || (!at && !station)) continue;
+    raise(kind, use, w, h, at, name) || raise(kind, use, w * 0.7, h * 0.8, at, name); // smaller, in a crowded town
+  }
+
   // ---------- frontage lots ----------
   const lotRng = makeRng(`${map.seed}:modern:lots`);
   const SPEC = {
@@ -360,7 +421,7 @@ export function buildModernTown(map) {
     waterfront: { w: [14, 24], d: [10, 15], set: 3, side: 3, fill: 0.7 },
   };
   const order = ['arterial', 'collector', 'local', 'culdesac'];
-  for (const cls of order) for (const road of roads) {
+  for (const spec of old ? OLD_LOTS : [SPEC]) for (const cls of order) for (const road of roads) {
     if (road.cls !== cls) continue;
     const pts = road.pts;
     for (let j = 1; j < pts.length; j++) {
@@ -370,8 +431,10 @@ export function buildModernTown(map) {
       for (let d = 0; d < len; d += 3) for (const side of [-1, 1]) {
         const px = ax + (bx - ax) * d / len, py = ay + (by - ay) * d / len;
         const use = districtAt(px - Math.sin(rot) * 12 * side, py + Math.cos(rot) * 12 * side);
-        const s = SPEC[use];
-        if (!lotRng.chance(Math.min(1, s.fill * density))) continue;
+        const s = spec[use];
+        // the houses of the 1920s thin out along the roads into the country
+        const thin = old && use === 'suburban' ? Math.exp(-Math.max(0, ellipse(px, py) - 1.1) * 3.4) : 1;
+        if (!lotRng.chance(Math.min(1, s.fill * density * thin))) continue;
         const width = lotRng.range(...s.w), depth = lotRng.range(...s.d), yard = s.yard || 0;
         const off = HALF[cls] + CLEAR + s.set + depth / 2;
         const x = px - Math.sin(rot) * off * side, y = py + Math.cos(rot) * off * side;
@@ -381,7 +444,7 @@ export function buildModernTown(map) {
         take(cells);
         lots.push({ x: lx, y: ly, w: width + s.side, h: lotDepth, rot, use });
         buildings.push({ x, y, w: width, h: depth, rot, use, landmark: null, tone: lotRng.int(0, 2) });
-        if ((use === 'downtown' || use === 'industrial') && width * depth > 320 && lotRng.chance(0.3)) {
+        if (!old && (use === 'downtown' || use === 'industrial') && width * depth > 320 && lotRng.chance(0.3)) {
           const pw = lotRng.range(16, 26);
           for (const sgn of [1, -1]) {
             const qx = lx + Math.cos(rot) * ((width + s.side) / 2 + pw / 2 + 1.5) * sgn, qy = ly + Math.sin(rot) * ((width + s.side) / 2 + pw / 2 + 1.5) * sgn;
@@ -390,6 +453,22 @@ export function buildModernTown(map) {
           }
         }
       }
+    }
+  }
+
+  // fields and woods where the streets of the 1920s give out
+  const woods = [];
+  if (old) {
+    const land = makeRng(`${map.seed}:modern:country`);
+    for (let i = 0, made = 0; i < 220 && made < 11; i++) {
+      const x = land.range(40, W - 40), y = land.range(40, H - 40), w = land.range(54, 100), h = land.range(38, 64), rot = angle + land.range(-0.12, 0.12), crop = land.int(0, 2);
+      const cells = ellipse(x, y) > 1.4 && cellsFor(x, y, w, h, rot);
+      if (cells) { take(cells); fields.push({ x, y, w, h, rot, kind: 'crop', crop }); made++; }
+    }
+    for (let i = 0; i < 160 && woods.length < 16; i++) {
+      const x = land.range(26, W - 26), y = land.range(26, H - 26), r = land.range(10, 26);
+      const cells = ellipse(x, y) > 1.25 && cellsFor(x, y, r * 2, r * 1.5, 0);
+      if (cells) { take(cells); woods.push({ x, y, r }); }
     }
   }
 
@@ -417,8 +496,16 @@ export function buildModernTown(map) {
   // numbered streets run one way across the grid, west to east; named ones the other
   const ks = [...new Set(roads.filter((rd) => rd.family === 'u').map((rd) => rd.k))].sort((a, b) => a - b);
   const cross = new Map([...new Set(roads.filter((rd) => rd.family === 'v').map((rd) => rd.k))].sort((a, b) => a - b).map((k) => [k, null]));
-  for (const k of cross.keys()) cross.set(k, `${takeFrom(trees)} ${streetNames.pick(['Street', 'Avenue', 'Street'])}`);
-  roads.forEach((road, i) => {
+  if (old) { // pieces of one street share one name, and one name of the GM's
+    const name = oldStreetNames(streetNames, size), index = new Map();
+    roads.forEach((road, i) => {
+      road.name = road.cls === 'arterial' ? name(i ? 'avenue' : 'main', `main${i}`) : road.family === 'u' ? name('across', `u${road.k}`, ks.indexOf(road.k) + 1)
+        : road.family === 'v' ? name('along', `v${road.k}`) : name(road.way === 'shore' ? 'shore' : 'out', road.way);
+      if (!index.has(road.name)) { index.set(road.name, streets.length); streets.push(road.name); }
+      road.nameIndex = index.get(road.name);
+    });
+  } else for (const k of cross.keys()) cross.set(k, `${takeFrom(trees)} ${streetNames.pick(['Street', 'Avenue', 'Street'])}`);
+  if (!old) roads.forEach((road, i) => {
     let name = null;
     if (road.cls === 'arterial') name = i === 0 ? 'Main Street' : i === 1 ? `${takeFrom(people)} Avenue` : `${takeFrom(people)} Boulevard`;
     else if (road.family === 'u') name = ks.indexOf(road.k) < ORDINALS.length ? `${ORDINALS[ks.indexOf(road.k)]} Street` : null;
@@ -439,12 +526,18 @@ export function buildModernTown(map) {
   };
   const districts = [];
   for (const use of Object.keys(MODERN_USES)) {
-    const name = DISTRICT_NAMES[use](districtNames);
+    const name = (old ? oldDistrictNames : DISTRICT_NAMES)[use](districtNames);
     const mine = use === 'parkland' ? parks : buildings.filter((b) => b.use === use);
     if (mine.length < (use === 'civic' || use === 'parkland' ? 1 : 3)) continue;
-    districts.push({ use, name, cx: mine.reduce((s, b) => s + b.x, 0) / mine.length, cy: mine.reduce((s, b) => s + b.y, 0) / mine.length, count: mine.length });
+    // the suburbs lie all around, so their name goes where most of them stand
+    const near = (b) => mine.filter((o) => Math.hypot(o.x - b.x, o.y - b.y) < 90);
+    const spot = old ? mine.map(near).reduce((best, l) => (l.length > best.length ? l : best)) : mine;
+    districts.push({ use, name, cx: spot.reduce((s, b) => s + b.x, 0) / spot.length, cy: spot.reduce((s, b) => s + b.y, 0) / spot.length, count: mine.length });
   }
-  parks.forEach((park, i) => { park.name = i === 0 ? `${takeFrom(people)} Square` : `${takeFrom(trees)} Park`; });
+  parks.forEach((park, i) => {
+    if (!old) park.name = i === 0 ? `${takeFrom(people)} Square` : `${takeFrom(trees)} Park`;
+    else do park.name = oldParkName(streetNames, park.kind === 'square'); while (parks.some((other, j) => j < i && other.name === park.name));
+  });
 
   // ---------- GM overrides, strictly after every stream ----------
   const landmarksInOrder = buildings.filter((b) => b.landmark);
@@ -455,6 +548,8 @@ export function buildModernTown(map) {
     era: 'modern', generation: map.params?.generation || '1.8', layout, size, center, angle, R,
     roads, culdesacs, rail, station, water, bridges, parks, fields, lots, parking, buildings, piers, boats,
     districts, streets,
+    // the streetcar runs along the main streets, out to where the houses end
+    ...(old ? { years: '1920s', woods, tram: size < 2 ? [] : roads.filter((r) => r.cls === 'arterial').slice(0, size > 2 ? 2 : 1).flatMap((r) => runs(r.pts, (x, y) => ellipse(x, y) <= 1.2)) } : {}),
   };
   return map.params?.seaSide === 'north' && water?.kind === 'sea' ? flipNorth(model) : model;
 }
@@ -469,6 +564,8 @@ function flipNorth(m) {
   for (const b of m.bridges) { b.a = fy(b.a); b.b = fy(b.b); }
   for (const list of [m.parks, m.fields, m.lots, m.parking, m.buildings]) list.forEach(flipRect);
   for (const c of m.culdesacs) c.y = H - c.y;
+  for (const wood of m.woods || []) wood.y = H - wood.y;
+  if (m.tram) m.tram = m.tram.map((pts) => pts.map(fy));
   for (const pier of m.piers) { pier.y0 = H - pier.y0; pier.y1 = H - pier.y1; }
   for (const boat of m.boats) { boat.y = H - boat.y; boat.rot = -boat.rot; }
   for (const d of m.districts) d.cy = H - d.cy;

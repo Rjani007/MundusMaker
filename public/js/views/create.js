@@ -61,6 +61,9 @@ function renderWizard(container, systemKey, sys) {
   const draft = saved?.version === 2 && saved.draft && typeof saved.draft === 'object' && !Array.isArray(saved.draft) ? saved.draft : {};
   let stepKey = saved?.stepKey || sys.wizard.steps[0].key, data = null, alive = true, finished = false, busy = false, pendingEntity = null;
   let touched = Boolean(saved);
+  // steps with nothing to check (`optional`) only count as done once opened, or
+  // when "Build one for me" (draft.auto) has filled them in
+  const visited = new Set(Array.isArray(saved?.visited) ? saved.visited : []);
   const rail = el('nav', { class: 'wiz-rail', 'aria-label': 'Character creation steps' });
   const body = el('div', { class: 'wiz-body' });
   const summary = el('aside', { class: 'creator-summary', 'aria-label': 'Character summary' });
@@ -69,42 +72,56 @@ function renderWizard(container, systemKey, sys) {
   const progress = el('span', { class: 'small muted' });
   const previous = el('button', { class: 'ghost', disabled: true }, '← Back');
   const next = el('button', { class: 'primary', disabled: true }, 'Next →');
-  const stepList = () => sys.wizard.steps.filter(s => !s.when || s.when(draft));
+  const stepList = () => sys.wizard.steps.filter(s => !s.when || s.when(draft, ctx));
   const current = () => alive && state.gm && state.worldId === worldId;
-  const ctx = { get data() { return data; }, update: () => { touched = true; show(); }, changed: () => { touched = true; saveDraft(); updateSummary(); } };
+  const ctx = { get data() { return data; }, update: () => { touched = true; show(); }, changed: () => { touched = true; saveDraft(); updateSummary(); }, go: (key) => { touched = true; move(key); } };
   function saveDraft() {
     if (finished || !touched) return;
-    try { sessionStorage.setItem(storageKey, JSON.stringify({ version: 2, stepKey, draft })); status.textContent = 'Draft saved in this tab · no entry created yet'; }
+    // A D&D class or species is found again by name, so its text isn't stored.
+    const slim = systemKey === 'dnd2024' ? Object.fromEntries(['klass', 'species', 'background'].filter(k => draft[k] && !draft[k].custom).map(k => [k, { name: draft[k].name }])) : {};
+    try { sessionStorage.setItem(storageKey, JSON.stringify({ version: 2, stepKey, draft: { ...draft, ...slim }, visited: [...visited] })); status.textContent = 'Draft saved in this tab · no entry created yet'; }
     catch { status.textContent = 'Browser draft storage is full or unavailable. Keep this page open until you finish.'; }
   }
   function clearDraft() { try { sessionStorage.removeItem(storageKey); } catch { /* no persisted draft */ } }
   function validation(step) { try { return step.validate?.(draft, ctx) || ''; } catch { return 'Complete the earlier choices first.'; } }
-  function updateSummary() {
-    if (!data || !current()) return;
-    summary.replaceChildren();
-    if (sys.wizard.summary) {
-      try { summary.append(sys.wizard.summary(draft, data)); } catch { summary.append(el('p', { class: 'muted' }, 'Choose your character details to see a summary.')); }
-    } else summary.append(el('div', { class: 'creator-kicker' }, 'YOUR CHARACTER'), el('h2', {}, draft.name || 'New character'),
-      el('p', { class: 'muted small' }, sys.label), el('p', { class: 'small' }, 'Revisit completed steps at any time. All choices are checked before Finish.'));
-  }
-  function move(key) { if (!busy) { stepKey = key; show(); body.querySelector('h2')?.focus(); } }
-  function show() {
-    if (!data || !current()) return;
-    const steps = stepList(); let idx = steps.findIndex(s => s.key === stepKey);
-    if (idx < 0) { idx = 0; stepKey = steps[0].key; }
-    const step = steps[idx];
-    rail.replaceChildren();
-    for (const [i, s] of steps.entries()) {
-      const done = !validation(s);
-      rail.append(el('button', { type: 'button', class: `wiz-step${i === idx ? ' on' : ''}${done ? ' done' : ''}`, 'aria-current': i === idx ? 'step' : null,
+  /** The step list with its ticks, redrawn as answers change. */
+  function drawRail() {
+    const steps = stepList(), idx = steps.findIndex(s => s.key === stepKey);
+    rail.replaceChildren(...steps.map((s, i) => {
+      const done = !validation(s) && (!s.optional || visited.has(s.key) || !!draft.auto);
+      return el('button', { type: 'button', class: `wiz-step${i === idx ? ' on' : ''}${done ? ' done' : ''}`, 'aria-current': i === idx ? 'step' : null,
         disabled: busy, onclick: () => {
           // Other system renderers assume earlier drafts were seeded by visits.
           if (systemKey !== 'dnd2024' && i > idx) {
             for (const earlier of steps.slice(0, i)) if (validation(earlier)) { error.textContent = `${earlier.title}: ${validation(earlier)}`; error.hidden = false; return; }
           }
           move(s.key);
-        } }, el('span', { class: 'step-number' }, done ? '✓' : i + 1), s.title));
-    }
+        } }, el('span', { class: 'step-number' }, done ? '✓' : i + 1), s.title);
+    }));
+  }
+  function updateSummary() {
+    if (!data || !current()) return;
+    drawRail();
+    summary.replaceChildren();
+    if (sys.wizard.summary) {
+      try { summary.append(sys.wizard.summary(draft, data)); } catch { summary.append(el('p', { class: 'muted' }, 'Choose your character details to see a summary.')); }
+    } else summary.append(el('div', { class: 'creator-kicker' }, 'YOUR CHARACTER'), el('h2', {}, draft.name || 'New character'),
+      el('p', { class: 'muted small' }, sys.label), el('p', { class: 'small' }, 'Revisit completed steps at any time. All choices are checked before Finish.'));
+  }
+  function move(key) {
+    if (busy) return;
+    stepKey = key; show();
+    const heading = body.querySelector('h2');
+    heading?.focus();
+    // on a phone the title and the step buttons can leave the new step under the button bar
+    if (heading && heading.getBoundingClientRect().top > innerHeight / 2) heading.scrollIntoView();
+  }
+  function show() {
+    if (!data || !current()) return;
+    const steps = stepList(); let idx = steps.findIndex(s => s.key === stepKey);
+    if (idx < 0) { idx = 0; stepKey = steps[0].key; }
+    const step = steps[idx];
+    visited.add(step.key);
     body.replaceChildren(el('h2', { tabindex: -1 }, step.title)); error.hidden = true;
     const needs = systemKey === 'dnd2024' && !['home', 'class', 'species', 'background'].includes(step.key)
       ? [['klass', 'class'], ['species', 'species'], ['background', 'background']].filter(([key]) => !draft[key]) : [];
@@ -162,7 +179,7 @@ function renderWizard(container, systemKey, sys) {
   (sys.wizardData ? sys.wizardData() : sys.loadData()).then(loaded => {
     if (!current()) return; data = loaded;
     if (systemKey === 'dnd2024') for (const [key, collection] of [['klass', 'classes'], ['species', 'species'], ['background', 'backgrounds']]) {
-      if (draft[key]) draft[key] = data[collection].find(x => x.name === draft[key].name) || null;
+      if (draft[key] && !draft[key].custom) draft[key] = data[collection].find(x => x.name === draft[key].name) || null;
     }
     show();
   }).catch(err => { if (current()) { body.replaceChildren(el('p', { class: 'notice warn' }, `Could not load game data: ${err.message}`)); } });

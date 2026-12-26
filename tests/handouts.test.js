@@ -119,6 +119,19 @@ test('library cards keep their text in blocks, credit the SRD and hide monster n
   assert.match(text(dragonCard, true), /Hit Points: 212/);
 });
 
+test('a magic item card says how rare it is, whether it needs attunement and what it does', async () => {
+  const { libraryCard } = await load('handouts/librarycards.js'), { projectHandout } = await load('handouts/handoutcore.js'), { normalizeItem, itemFacts } = await load('importers.js');
+  const items = require('../public/srd52/magicitems.json').items, row = (name) => ({ ...normalizeItem(items.find((i) => i.name === name)), _pack: 'SRD 5.2' });
+  let n = 0;
+  const lines = (name) => projectHandout(libraryCard('item', row(name), { id: 'c', name, type: 'handout', blocks: [], relations: [] }, () => `b${++n}`), { worldId: 'w' }).blocks.map((b) => b.text);
+  assert.equal(lines('Flame Tongue')[0], 'Weapon (any melee weapon) · rare · requires attunement');
+  assert.match(lines('Flame Tongue').join('\n'), /command word to cause flames[\s\S]+CC-BY-4\.0/);
+  assert.match(lines('Holy Avenger')[0], /legendary · requires attunement by a paladin/);
+  assert.match(lines('Staff of Fire').join('\n'), /Damage: 1d6 bludgeoning\nProperties: Versatile \(1d8\)/);
+  assert.deepEqual(itemFacts(row('Bag of Holding')), [['Weight', '5 lb.']]);
+  for (const item of items) { assert.ok(item.rarity && item.kind && item.text, item.name); assert.doesNotMatch(item.text, /\{@|\[object/, item.name); }
+});
+
 test('fitCard picks the smallest change that keeps a card on one slot', async () => {
   const { fitCard, layoutHandout } = await load('handouts/layout.js');
   const { libraryCard } = await load('handouts/librarycards.js');

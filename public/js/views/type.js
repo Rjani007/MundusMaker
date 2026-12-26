@@ -4,13 +4,20 @@
 
 import { el, helpTip, readSetting, writeSetting, compareNames } from '../util.js';
 import { categoryGroups, connectedGroups, relatedEntries } from '../categorycore.js';
-import { state, types, typeOf, visibleEntities, createEntity } from '../state.js';
+import { state, types, typeOf, visibleEntities, createEntity, worldPeriod } from '../state.js';
+import { mdInline } from '../render.js';
+import { lineToPlain } from '../markdown.js';
 import { nameStyleForType, randomName } from '../names.js';
+import { findEntry, SEARCH_HINT } from '../search.js';
+import { bulkBar } from './bulkbar.js';
 
 // Same grey state.js falls back to, so an orphan type's dot matches everywhere.
 const ORPHAN = { color: '#8a8f98', fields: [] };
 
-export function render(container, rawKey) {
+/** `kept` carries the search and the ticked entries over a redraw after a bulk
+ *  change. `kept.page` stays the same object through every redraw, so the Undo
+ *  of an earlier change still finds the page as it is now. */
+export function render(container, rawKey, kept = {}) {
   const key = String(rawKey || '');
   const known = types();
   // hasOwn, not known[key] — a type named "constructor" would otherwise look defined
@@ -43,16 +50,17 @@ export function render(container, rawKey) {
   }
   const fieldCols = candidates.filter((k) => ents.some((e) => String(e.fields?.[k] ?? '').trim()));
 
-  const cellValue = (e, col) => (col === '' ? e.name : String(e.fields?.[col] ?? '').trim());
+  const fact = (e, col) => String(e.fields?.[col] ?? '').trim();
+  const cellValue = (e, col) => (col === '' ? e.name : lineToPlain(fact(e, col)));
 
   let sortKey = '';   // '' = name
   let sortDir = 1;
-  let query = '';
+  let query = kept.query || '';
   const groupSetting = `category-view.${state.worldId}.${key}`;
   let grouping = readSetting(groupSetting) || 'name';
   let relatedId = '';
-  const searchBox = el('input', { type: 'search', placeholder: `Search ${plural}…`, 'aria-label': `Search ${plural}`,
-    oninput: ev => { query = ev.target.value.toLowerCase().trim(); fillTable(); } });
+  const searchBox = el('input', { type: 'search', placeholder: `Search ${plural}…`, 'aria-label': `Search ${plural}`, title: SEARCH_HINT, value: query,
+    oninput: ev => { query = ev.target.value.trim(); fillTable(); } });
   const groupSelect = el('select', { 'aria-label': 'Group entries', onchange: ev => {
     grouping = ev.target.value; writeSetting(groupSetting, grouping); fillTable();
   } }, el('option', { value: 'name' }, 'All entries'), el('option', { value: 'connections' }, 'Group by connections'), el('option', { value: 'tags' }, 'Group by tag'));
@@ -65,9 +73,11 @@ export function render(container, rawKey) {
   jump.value = key;
   const resultCount = el('span', { class: 'muted small', role: 'status' });
 
+  let hits = new Map();
   function sortedEnts() {
+    hits = new Map(ents.map((e) => [e, findEntry(e, query)]));
     const related = relatedId ? new Set(relatedEntries(visibleEntities(), relatedId, state.gm).map(x => x.entry.id)) : null;
-    return ents.filter(e => (!related || related.has(e.id)) && (!query || [e.name, ...(e.tags || []), ...Object.values(e.fields || {})].join(' ').toLowerCase().includes(query))).sort((a, b) => {
+    return ents.filter(e => (!related || related.has(e.id)) && hits.get(e)).sort((a, b) => {
       const av = cellValue(a, sortKey), bv = cellValue(b, sortKey);
       if (!av && !bv) return compareNames(a.name, b.name);
       if (!av) return 1;  // blanks sink to the bottom in both directions
@@ -78,6 +88,34 @@ export function render(container, rawKey) {
   }
 
   const tableWrap = el('div', { class: 'type-table-wrap' });
+
+  // ---------- several at once (GM only) ----------
+  const chosen = new Set(kept.chosen); // may name entries just moved away: Undo brings them back ticked
+  let picking = state.gm && !!kept.picking;
+  const page = Object.assign(kept.page || {}, {
+    redraw: () => { container.innerHTML = ''; render(container, key, { page, query, picking, chosen: [...chosen] }); },
+  });
+  const bar = !state.gm ? null : bulkBar({
+    chosen: () => ents.filter((e) => chosen.has(e.id)), typeKey: key,
+    current: () => page.root.isConnected, changed: () => page.redraw(), close: () => { picking = false; chosen.clear(); fillTable(); },
+  });
+  const pickButton = !state.gm ? null : el('button', { type: 'button', class: 'ghost', title: 'Tick several entries and change them together',
+    onclick: () => { picking = !picking; if (!picking) chosen.clear(); fillTable(); } }, 'Select…');
+  // an entry can stand in several groups, so every box of it follows
+  function syncPicks() {
+    for (const box of tableWrap.querySelectorAll('input[data-pick]')) { box.checked = chosen.has(box.dataset.pick); box.closest('tr').classList.toggle('picked', box.checked); }
+    for (const box of tableWrap.querySelectorAll('input[data-pick-all]')) {
+      const ids = [...box.closest('table').querySelectorAll('input[data-pick]')].map((x) => x.dataset.pick), n = ids.filter((id) => chosen.has(id)).length;
+      box.checked = n > 0 && n === ids.length; box.indeterminate = n > 0 && n < ids.length;
+    }
+    bar.refresh();
+  }
+  const pickAll = (ev) => {
+    for (const box of ev.target.closest('table').querySelectorAll('input[data-pick]')) ev.target.checked ? chosen.add(box.dataset.pick) : chosen.delete(box.dataset.pick);
+    syncPicks();
+  };
+  const pickOne = (e) => el('input', { type: 'checkbox', 'data-pick': e.id, 'aria-label': `Select ${e.name}`,
+    onchange: (ev) => { ev.target.checked ? chosen.add(e.id) : chosen.delete(e.id); syncPicks(); } });
 
   function headCell(col, label) {
     const active = sortKey === col;
@@ -92,11 +130,18 @@ export function render(container, rawKey) {
       }, label, el('span', { class: 'arrow' }, active ? (sortDir > 0 ? '▲' : '▼') : '')));
   }
 
+  function factCell(value) {
+    const cell = el('td', { class: 'fld' });
+    cell.innerHTML = value ? mdInline(value) : '—';
+    return cell;
+  }
+
   function fillTable() {
     tableWrap.innerHTML = '';
     const sorted = sortedEnts();
     resultCount.textContent = `${sorted.length} of ${ents.length} entries`;
-    if (!sorted.length) { tableWrap.append(el('p', { class: 'notice' }, 'No entries match these filters.')); return; }
+    if (bar) { bar.element.hidden = !picking; pickButton.textContent = picking ? 'Stop selecting' : 'Select…'; pickButton.setAttribute('aria-pressed', String(picking)); }
+    if (!sorted.length) { tableWrap.append(el('p', { class: 'notice' }, 'No entries match these filters.')); if (picking) bar.refresh(); return; }
     let groups = [{ label: '', items: sorted }];
     if (grouping === 'connections') groups = connectedGroups(visibleEntities(), sorted, state.gm);
     if (grouping === 'tags') {
@@ -108,6 +153,7 @@ export function render(container, rawKey) {
     for (const group of groups) {
     if (group.label) tableWrap.append(el('h3', { class: 'category-group-title' }, group.label, el('span', { class: 'muted small' }, ` · ${group.items.length}`)));
     const head = el('tr', {},
+      picking ? el('th', { class: 'pick' }, el('input', { type: 'checkbox', 'data-pick-all': '', 'aria-label': group.label ? `Select everything under ${group.label}` : 'Select everything shown', onchange: pickAll })) : null,
       headCell('', 'Name'),
       fieldCols.map((k) => headCell(k, k)),
       el('th', {}, 'Tags'),
@@ -115,10 +161,12 @@ export function render(container, rawKey) {
         helpTip('🗺 has a map · ⚔ has a statblock · 🔒 GM-only: invisible to players everywhere, including exports.')));
     const body = el('tbody', {},
       group.items.map((e) => el('tr', {},
+        picking ? el('td', { class: 'pick' }, pickOne(e)) : null,
         el('td', {},
           el('span', { class: 'dot', style: `background:${typeOf(e).color};margin-right:8px` }),
-          el('a', { href: `#/e/${e.id}` }, e.name)),
-        fieldCols.map((k) => el('td', { class: 'fld' }, String(e.fields?.[k] ?? '').trim() || '—')),
+          el('a', { href: `#/e/${e.id}` }, e.name),
+          query && !['fact', ''].includes(hits.get(e).where) && hits.get(e).excerpt ? el('div', { class: 'type-hit' }, hits.get(e).excerpt) : null),
+        fieldCols.map((k) => factCell(fact(e, k))),
         el('td', {}, (e.tags || []).map((tag) => el('span', { class: 'tag' }, tag))),
         el('td', { class: 'flags' },
           e.map ? el('span', { title: 'has a map' }, '🗺') : null,
@@ -128,6 +176,7 @@ export function render(container, rawKey) {
           e.gmOnly ? el('span', { title: 'GM-only — invisible to players' }, '🔒') : null))));
     tableWrap.append(el('table', { class: 'type-table' }, el('thead', {}, head), body));
     }
+    if (picking) syncPicks();
   }
   fillTable();
 
@@ -149,12 +198,12 @@ export function render(container, rawKey) {
         el('div', { class: 'row' }, nameInput,
           el('button', {
             class: 'ghost', title: 'Suggest a fitting name',
-            onclick: () => { nameInput.value = randomName(nameStyleForType(key)); nameInput.focus(); },
+            onclick: () => { nameInput.value = randomName(nameStyleForType(key, worldPeriod())); nameInput.focus(); },
           }, '🎲'),
           el('button', { class: 'primary', onclick: createOne }, '+ Create'),
           key === 'character' ? el('a', { href: '#/create', title: 'Guided, rules-checked character build with an interactive sheet' }, '🎭 …or use the character creator') : null))
     : el('div', { class: 'notice' },
-        `“${key}” isn’t one of this world’s entry types — these entries came from an import, or from a type that was deleted. Open one and pick a type to file it properly.`);
+        `“${key}” isn’t one of this world’s entry types — these entries came from an import, or from a type that was deleted. Select them and move them to a category to file them properly.`);
 
   const empty = nHidden
     ? el('div', { class: 'notice' }, '👁 Every entry here is GM-only. Switch to GM view in the top bar to see them.')
@@ -164,7 +213,7 @@ export function render(container, rawKey) {
           ? el('button', { class: 'small', onclick: () => nameInput.focus() }, `+ New ${t.label}`)
           : null);
 
-  container.append(el('div', { class: 'page wide', style: 'max-width:1100px;margin:0 auto' },
+  page.root = el('div', { class: 'page wide', style: 'max-width:1100px;margin:0 auto' },
     el('h1', {},
       el('span', { class: 'dot', style: `background:${t.color};width:12px;height:12px;margin-right:10px` }),
       plural),
@@ -173,6 +222,8 @@ export function render(container, rawKey) {
       nHidden ? ` · 👁 player preview: ${nHidden} GM-only ${nHidden === 1 ? 'entry is' : 'entries are'} hidden` : ''),
     el('div', { class: 'category-toolbar row' }, jump, el('a', { href: '#/categories' }, 'Manage categories')),
     state.gm ? createCard : null,
-    el('div', { class: 'category-toolbar row' }, searchBox, groupSelect, relationSelect, resultCount),
-    ents.length ? tableWrap : empty));
+    el('div', { class: 'category-toolbar row' }, searchBox, groupSelect, relationSelect, ents.length ? pickButton : null, resultCount),
+    ents.length ? bar?.element : null,
+    ents.length ? tableWrap : empty);
+  container.append(page.root);
 }

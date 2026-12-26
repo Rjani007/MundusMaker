@@ -4,8 +4,8 @@
 // findings every time. Findings never block an export. Pure (no DOM, no app
 // state), and it reads content through the same projection as every export.
 
-import { typeKeyOf, printableBlocks, factKeys, visibleRelations, overlayVisible, hiddenOverlayLinkIds, nameResolver } from './projection.js';
-import { WIKILINK, mdToPlain } from './markdown.js';
+import { typeKeyOf, printableBlocks, factKeys, visibleRelations, overlayVisible, hiddenOverlayLinkIds, hiddenSpots, nameResolver } from './projection.js';
+import { WIKILINK, mdToPlain, markedTexts } from './markdown.js';
 import { localAsset, presentation } from './handouts/handoutcore.js';
 
 const MIN_NAME = 3; // shorter names ("Io") match inside too much ordinary text
@@ -71,6 +71,7 @@ export function safetyCheck({ worldId, entities, typeKeys = null }) {
       }
     }
     if (e.gmOnly && e.image) noteImage(assetFile(e.image, worldId), e, 'GM-only entry');
+    if (e.map?.gmImage) noteImage(assetFile(e.map.gmImage, worldId), e, 'your own version of the map');
   }
   const scanImage = (e, file, where) => {
     const owner = file && hiddenImages.get(file);
@@ -79,7 +80,8 @@ export function safetyCheck({ worldId, entities, typeKeys = null }) {
       href: `#/e/${encodeURIComponent(e.id)}`,
       message: owner.how === 'GM-only entry'
         ? `${where} in “${e.name}” reuses an image of the GM-only entry “${owner.owner.name}”.`
-        : `${where} in “${e.name}” reuses an image from a secret block in “${owner.owner.name}”.` });
+        : owner.how === 'secret block' ? `${where} in “${e.name}” reuses an image from a secret block in “${owner.owner.name}”.`
+          : `${where} in “${e.name}” is the picture only you see on the map of “${owner.owner.name}”.` });
   };
 
   for (const e of all.filter(included)) {
@@ -87,22 +89,23 @@ export function safetyCheck({ worldId, entities, typeKeys = null }) {
     for (const tag of e.tags || []) scanText(e, tag, `The tag “${clip(tag, 30)}”`);
     for (const k of factKeys(e, null)) scanText(e, `${k} ${e.fields[k]}`, `The quick fact “${clip(k, 30)}”`);
     if (e.image) scanImage(e, assetFile(e.image, worldId), 'The portrait');
+    if (e.map?.image) scanImage(e, assetFile(e.map.image, worldId), 'The map picture');
 
     printableBlocks(e, false).forEach((b) => {
       const where = b.kind === 'heading' ? 'A heading' : b.kind === 'quote' ? 'A quote' : b.kind === 'table' ? `The random table “${clip(b.table?.title || 'Random table', 30)}”`
         : b.kind === 'statblock' ? 'A statblock' : b.kind === 'encounter' ? 'An encounter' : 'A text block';
-      if (b.text) {
-        for (const m of b.text.matchAll(WIKILINK)) {
-          const target = resolve(m[1]);
-          if (target?.gmOnly) {
-            add({ kind: 'text', entity: ref(e), hidden: ref(target), where, href: `#/e/${encodeURIComponent(e.id)}`,
-              message: `${where} in “${e.name}” links to the GM-only entry “${target.name}”. Players see the link text “${clip(m[2] || m[1], 40)}” as plain text.` });
-          }
+      for (const m of markedTexts(b).join('\n').matchAll(WIKILINK)) {
+        const target = resolve(m[1]);
+        if (target?.gmOnly) {
+          add({ kind: 'text', entity: ref(e), hidden: ref(target), where, href: `#/e/${encodeURIComponent(e.id)}`,
+            message: `${where} in “${e.name}” links to the GM-only entry “${target.name}”. Players see the link text “${clip(m[2] || m[1], 40)}” as plain text.` });
         }
+      }
+      if (b.text) {
         scanText(e, mdToPlain(b.text), where);
         for (const m of b.text.matchAll(/!\[[^\]]*\]\((\/assets\/[^\s)]+)\)/g)) scanImage(e, assetFile(m[1], worldId), 'An image');
       } else if (b.kind === 'table') {
-        scanText(e, [b.table?.title, ...(b.table?.rows || []).map((r) => r?.text)].join('\n'), where);
+        scanText(e, [b.table?.title, ...markedTexts(b).map(mdToPlain)].join('\n'), where);
       } else if (b.kind === 'statblock') {
         const s = b.stat || {};
         scanText(e, [s.name, s.meta, ...(s.traits || []), ...(s.actions || [])].map((t) => typeof t === 'string' ? t : `${t?.name || ''} ${t?.text || ''}`).join('\n'), where);
@@ -120,16 +123,18 @@ export function safetyCheck({ worldId, entities, typeKeys = null }) {
     if (map) {
       const href = `#/map/${encodeURIComponent(e.id)}`;
       const hiddenLinkIds = hiddenOverlayLinkIds(map, all);
+      const inHiddenRoom = hiddenSpots(map, false);
+      const shown = (item) => overlayVisible(item, { gm: false, hiddenLinkIds }) && !inHiddenRoom(item);
       const label = (text, where) => {
         for (const h of namesIn(text)) {
           add({ kind: 'label', entity: ref(e), hidden: ref(h), where, href,
             message: `${where} on the map of “${e.name}” names the GM-only entry “${h.name}”.` });
         }
       };
-      for (const lb of map.labels || []) label(lb.text, `The map label “${clip(lb.text, 40)}”`);
+      for (const lb of map.labels || []) if (shown(lb)) label(lb.text, `The map label “${clip(lb.text, 40)}”`);
       for (const list of ['markers', 'stamps']) {
         for (const item of map[list] || []) {
-          if (overlayVisible(item, { gm: false, hiddenLinkIds }) && item.label) label(item.label, `The ${list === 'markers' ? 'marker' : 'stamp'} “${clip(item.label, 40)}”`);
+          if (shown(item) && item.label) label(item.label, `The ${list === 'markers' ? 'marker' : 'stamp'} “${clip(item.label, 40)}”`);
         }
       }
       const edits = map.siteEdits || {};
@@ -141,11 +146,19 @@ export function safetyCheck({ worldId, entities, typeKeys = null }) {
       }
       if (map.params?.title) label(map.params.title, 'The map title');
       for (const name of Object.values(map.wardNames || {})) if (name) label(name, `The ward “${clip(name, 40)}”`);
+      // maps of landmarks start out GM-only, so those are one finding together
+      const unopened = [];
       for (const [key, id] of Object.entries(map.scaleLinks || {})) {
         const target = byId.get(id);
         if (!target?.gmOnly || edits[key]?.hidden) continue;
+        if (key.startsWith('landmark:') || (map.sites || []).some((s) => s.kind === 'landmark' && `custom:${s.id}` === key)) { unopened.push(target); continue; }
         add({ kind: 'label', entity: ref(e), hidden: ref(target), where: `A place (${key.split(':').slice(2).join(':') || key})`, href,
           message: `A place on the map of “${e.name}” is linked to the GM-only entry “${target.name}”. Player maps don’t offer the link, but they still draw the place and its name.` });
+      }
+      if (unopened.length) {
+        const names = unopened.map((t) => `“${t.name}”`);
+        add({ kind: 'label', entity: ref(e), hidden: ref(unopened[0]), where: 'Landmarks with GM-only maps', href,
+          message: `${names.length === 1 ? 'A landmark' : `${names.length} landmarks`} on the map of “${e.name}” ${names.length === 1 ? 'opens a GM-only entry' : 'open GM-only entries'} (${names.slice(0, 5).join(', ')}${names.length > 5 ? ' and more' : ''}). Players see the ${names.length === 1 ? 'landmark and its name' : 'landmarks and their names'}, not the ${names.length === 1 ? 'entry' : 'entries'}.` });
       }
     }
 

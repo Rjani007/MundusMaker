@@ -85,6 +85,12 @@ h2 { font-size: 22px; margin: 28px 0 8px; }
 .text p, .quote p { margin: 0 0 12px; }
 .quote { margin: 0 0 14px; padding: 4px 16px; border-left: 3px solid var(--accent); font-style: italic; color: var(--muted); }
 .md-img { max-width: 100%; height: auto; border-radius: 4px; }
+li.check { list-style: none; margin-left: -22px; padding-left: 23px; text-indent: -23px; }
+li.check input { width: 15px; height: 15px; margin: 0 8px 0 0; vertical-align: -2px; }
+li.check.done { color: var(--muted); }
+.md-table { border-collapse: collapse; margin: 0 0 14px; display: block; max-width: 100%; width: max-content; overflow-x: auto; font-size: 15px; }
+.md-table th, .md-table td { border: 1px solid var(--line); padding: 4px 9px; text-align: left; vertical-align: top; }
+.md-table th { background: var(--accent-soft); }
 code { font-family: Consolas, "SFMono-Regular", Menlo, monospace; font-size: 90%; background: var(--accent-soft); padding: 1px 4px; border-radius: 3px; }
 .rels, .backlinks { padding-left: 20px; }
 .rel { color: var(--muted); }

@@ -4,24 +4,32 @@
 // — this file renders them generically and never branches on map.kind.
 //   all kinds: draggable markers/stamps/labels/paths with GM-secret flags
 
-import { el, toast, debounce, downloadBlob, clamp, uid, compareNames } from '../util.js';
+import { el, toast, debounce, downloadBlob, clamp, uid, compareNames, makeRng } from '../util.js';
 import {
-  state, getEntity, visibleEntities, scheduleSave, saveEntity, flushSaves, requireSaved, newEntity, types,
+  state, getEntity, visibleEntities, scheduleSave, saveEntity, flushSaves, requireSaved, newEntity, types, worldPeriod,
 } from '../state.js';
 import {
   MAP_KINDS, newMap, newMarker, newLabel, MARKER_SHAPES, MARKER_COLORS,
-  newStamp, STAMP_KINDS, STAMP_COLORS, FURNITURE_STAMPS, newPath, PATH_STYLES,
+  newStamp, STAMP_KINDS, STAMP_COLORS, FURNITURE_STAMPS, stampLabel, stampReach, newPath, PATH_STYLES,
   drawOverlay, renderMap, hiddenOverlayLinkIds, baseAnnotations,
 } from '../maps/mapcore.js';
+import { PIECE_SETS, placedPiece } from '../maps/pieces.js';
+import { mapLevels, hiddenSpots } from '../projection.js';
 import {
-  settlementSites, regionSites, settlementLinkId, linkSettlement, customKey, drilledTownEra,
+  settlementSites, regionSites, landmarkSites, featureSites, settlementLinkId, linkSettlement, customKey, drilledTownEra,
   townSizeForSettlement, townSeedForSettlement, townParamsForSettlement,
   regionSeedForSite, extractCarve, regionParamsForSite, inheritedRegionSites,
   syncLinkedSiteNames,
 } from '../maps/crossscale.js';
+import { suggestForLandmark, landmarkWord, newPlaceMap, placeLabel, placeSeed, modernPlaces, hasSpots, spotAt } from '../maps/placemaps.js';
+import { landmarkName } from '../maps/countryside.js';
+import { askForPlaceMap } from './placemap.js';
+import { mapReady, picturesReady } from '../maps/pictures.js';
+import { picturePanel } from './picturepanel.js';
 import { planWikiRenames } from '../render.js';
-import { randomName } from '../names.js';
-import { supportsUniversalVtt, universalVttText } from '../maps/uvtt.js';
+import { nameStyleForType, randomName } from '../names.js';
+import { setEra } from '../period.js';
+import { supportsUniversalVtt, universalVttText, pictureFrame } from '../maps/uvtt.js';
 import { api } from '../api.js';
 import { mapHistory, replaceMapData } from '../maps/history.js';
 import { previewModel } from '../maps/generation.js';
@@ -55,10 +63,12 @@ export function render(container, id) {
   const kind = MAP_KINDS[map.kind];
   const readOnly = !state.gm;
   const hiddenLinkIds = hiddenOverlayLinkIds(map, state.entities.values());
-  const overlayHidden = (item) => readOnly && (item.secret || (item.to && hiddenLinkIds.has(item.to)));
+  const inHiddenRoom = hiddenSpots(map, !readOnly); // player preview only; nothing changes there
+  const overlayHidden = (item) => readOnly && (item.secret || (item.to && hiddenLinkIds.has(item.to)) || inHiddenRoom(item));
 
   const history = mapHistory(map);
   var syncHistory = () => {};
+  let refreshPicture = () => {}; // the Picture section, for kinds with `pictures`
   const save = () => { history.record(); syncHistory(); scheduleSave(e); };
   const layers={base:true,markers:true,stamps:true,paths:true,labels:true};
   const originWorld=state.worldId;
@@ -67,10 +77,15 @@ export function render(container, id) {
   // ---------- editor state ----------
   let tool = 'move';
   let brush = { r: 0.045, strength: 0.09 };
+  let squares = 1; // how many squares wide the grid maps' tools paint
   let markerOpts = { shape: 'dot', color: MARKER_COLORS[0], secret: false };
-  // building maps offer furniture; everything else offers structures
-  const stampChoices = kind.stampKinds || Object.keys(STAMP_KINDS).filter((k) => !FURNITURE_STAMPS.includes(k));
-  let stampOpts = { kind: stampChoices[0], color: '', size: 1, secret: false }; // '' = kind default
+  // battle-scale maps offer furniture and props first; the rest, structures
+  const symbols = kind.stampKinds || Object.keys(STAMP_KINDS).filter((k) => !FURNITURE_STAMPS.includes(k));
+  const stampGroups = [
+    ...(kind.pieceCell ? Object.entries(PIECE_SETS).map(([label, set]) => [label, Object.keys(set).map((k) => `piece:${k}`)]) : []),
+    [kind.pieceCell ? 'Symbols' : '', symbols],
+  ];
+  let stampOpts = { kind: stampGroups[0][1][0], color: '', size: 1, rot: 0, secret: false }; // '' = kind default
   let drawOpts = { style: 'road', color: '', width: 0, secret: false }; // 0/'' = style default
   let labelSize = 24;
   let selected = null;
@@ -80,7 +95,8 @@ export function render(container, id) {
   let base = null;
   let W = 0, H = 0;
   let level = 0; // current floor of a multi-level kind; 0 for everything else
-  let pendingAdd = null; // {kind, size?, townSize?}; the next canvas click places a new site
+  let pendingAdd = null; // {kind, size?, townSize?, what?}; the next canvas click places a new site, or maps that spot
+  let landmarkKind = ''; // what "+ Landmark" adds
   let siteDrag = null;   // {site, x, y, moved}; a generated/custom site mid-drag
   let siteRenameQueue = Promise.resolve();
   let suppressClick = false; // a drag or placement must not double as an open-click
@@ -90,22 +106,33 @@ export function render(container, id) {
 
   const currentSettlements = () => settlementSites(map, model, [W, H]);
   const currentRegions = () => regionSites(map, model, [W, H]);
-  const drillKindOf = (site) => (site.kind === 'region' ? 'region' : 'town');
+  const currentLandmarks = () => landmarkSites(map, model);
+  // the map a site opens: one scale down for regions and settlements, any map
+  // at all for a landmark ('')
+  const drillKindOf = (site) => (site.kind === 'region' ? 'region' : site.kind === 'landmark' ? '' : 'town');
+  const drillWord = (site) => `${drillKindOf(site)} map`.trim();
+  const opens = (site, target) => !!target?.map && (!drillKindOf(site) || target.map.kind === drillKindOf(site));
   const brokenSiteLink = (site) => {
     const id = settlementLinkId(map, site);
     if (!id) return null;
     const target = getEntity(id);
     if (!target) return { id, reason: 'deleted' };
-    if (target.map?.kind !== drillKindOf(site)) return { id, target, reason: 'wrong-map' };
+    if (!opens(site, target)) return { id, target, reason: 'wrong-map' };
     return null;
   };
   const linkedSite = (site) => {
     const target = getEntity(settlementLinkId(map, site));
-    if (!target || target.map?.kind !== drillKindOf(site)) return null;
+    if (!opens(site, target)) return null;
     return state.gm || !target.gmOnly ? target : null;
   };
-  // settlement dots first (small targets), then region seats, then the big
-  // faint region names — a name is a click target but never a drag handle
+  const onLandmark = (site, p) => {
+    if (!site.box) return Math.hypot(site.x - p.x, site.y - p.y) < 13;
+    const c = Math.cos(site.box.rot), s = Math.sin(site.box.rot), dx = p.x - site.x, dy = p.y - site.y;
+    return Math.abs(dx * c + dy * s) < site.box.w / 2 + 3 && Math.abs(dy * c - dx * s) < site.box.h / 2 + 3;
+  };
+  // settlement dots first (small targets), then landmarks and region seats,
+  // then the big faint region names — a name is a click target but never a
+  // drag handle
   const hitSite = (p) => {
     let best = null, distance = Infinity;
     for (const site of currentSettlements()) {
@@ -113,6 +140,8 @@ export function render(container, id) {
       if (d < 17 && d < distance) { best = site; distance = d; }
     }
     if (best) return { site: best, via: 'seat' };
+    const landmark = currentLandmarks().find((site) => onLandmark(site, p));
+    if (landmark) return { site: landmark, via: 'seat' };
     for (const site of currentRegions()) {
       const d = Math.hypot(site.x - p.x, site.y - p.y);
       if (d < 16 && d < distance) { best = site; distance = d; }
@@ -183,7 +212,7 @@ export function render(container, id) {
       Object.assign(town.map.params, townParamsForSettlement(map, model, site, drillCtx));
       // this map's "Towns opened here", else the world default (Maps page); a
       // coastal or riverside site still gets its water in a modern town
-      if (drilledTownEra(map, state.world) === 'modern') town.map.params.era = 'modern';
+      setEra(town.map, drilledTownEra(map, state.world, worldPeriod()));
       town = await saveEntity(town);
       linkSettlement(map, site, town.id);
       await saveEntity(e);
@@ -227,6 +256,7 @@ export function render(container, id) {
       const carve = extractCarve(model, site, drillCtx);
       if (carve) region.map.carve = carve;
       Object.assign(region.map.params, regionParamsForSite(model, site, carve));
+      setEra(region.map, drilledTownEra(map, state.world, worldPeriod()));
       // this world's own towns inside the carve window become sites on the new
       // region map — same names, same relative positions, capital stays seat —
       // and the region generates fewer of its own hamlets to make room
@@ -253,8 +283,63 @@ export function render(container, id) {
     }
   }
 
+  // A landmark, a building or a bare spot opens a map of the place itself. The
+  // GM picks what it is; a new entry starts out GM-only unless they untick it.
+  async function savePlace({ name, value, secret, entry }, key, spot, word) {
+    const place = entry || newEntity(name, locationTypeKey());
+    if (!entry) {
+      place.gmOnly = secret;
+      place.fields.Kind = word || placeLabel(value);
+      place.relations = [{ to: e.id, label: 'located in', secret: false }];
+    }
+    if (!place.map) {
+      place.map = newPlaceMap(value, { seed: placeSeed(map, key), modern: modernPlaces(map, state.world, worldPeriod()), ground: spot?.ground, trees: spot?.trees });
+      place.map.parentId = e.id;
+    }
+    return entry?.map ? entry : saveEntity(place);
+  }
+  async function openPlace(ask, record) {
+    if (openingSite || readOnly) return;
+    openingSite = true;
+    try {
+      const answer = await askForPlaceMap({ ...ask, modern: modernPlaces(map, state.world, worldPeriod()), wide: !!kind.pictures, not: e.id });
+      if (!answer || state.worldId !== originWorld) return;
+      const place = await record(answer);
+      await saveEntity(e);
+      toast(answer.entry?.map ? `Linked ${place.name}` : `Created ${place.name}${place.gmOnly ? ', hidden from players' : ''}`);
+      location.hash = `#/map/${place.id}`;
+    } catch (err) {
+      console.error(err);
+      toast('Could not create the map');
+    } finally {
+      openingSite = false;
+    }
+  }
+  const openLandmark = (site) => {
+    const linked = linkedSite(site);
+    if (linked) { location.hash = `#/map/${linked.id}`; return null; }
+    return openPlace({ title: `A map of ${site.name}`, name: site.name, value: suggestForLandmark(map, site) }, async (answer) => {
+      const place = await savePlace(answer, site.key, spotAt(map, model, site.x, site.y, [W, H]), landmarkWord(map, site));
+      linkSettlement(map, site, place.id);
+      return place;
+    });
+  };
+  /** Anywhere else: a secret marker holds the link. */
+  const mapSpot = (p) => {
+    const landmark = currentLandmarks().find((site) => onLandmark(site, p));
+    if (landmark) return openLandmark(landmark);
+    const spot = spotAt(map, model, p.x, p.y, [W, H]);
+    if (!spot) { toast('That is open water. Click a spot on land or by the shore.'); return null; }
+    return openPlace({ title: 'A map of this spot', name: (value) => `${placeLabel(value)} ${spot.near || `in ${e.name}`}`, value: spot.value }, async (answer) => {
+      const place = await savePlace(answer, `spot:${Math.round(p.x)},${Math.round(p.y)}`, spot);
+      (map.markers ??= []).push(newMarker(p.x / W, p.y / H, { shape: 'flag', color: '#e0524a', label: place.name, secret: true, to: place.id }));
+      history.record();
+      return place;
+    });
+  };
+
   async function relinkSite(site, target) {
-    if (openingSite || readOnly || target?.map?.kind !== drillKindOf(site)) return;
+    if (openingSite || readOnly || !opens(site, target)) return;
     openingSite = true;
     try {
       linkSettlement(map, site, target.id);
@@ -275,15 +360,15 @@ export function render(container, id) {
     if (broken && !readOnly) {
       const detail = broken.reason === 'deleted'
         ? `“${site.name}” was linked to an entry that has been deleted.`
-        : `The entry linked to “${site.name}” no longer has a ${drillKindOf(site)} map.`;
+        : `The entry linked to “${site.name}” no longer has a ${drillWord(site)}.`;
       if (!confirm(`${detail} Continue to reuse a same-name map or create a replacement? Use the Relink menu to choose a different existing map.`)) return;
     }
-    return site.kind === 'region' ? openRegion(site) : openSettlement(site);
+    return site.kind === 'region' ? openRegion(site) : site.kind === 'landmark' ? openLandmark(site) : openSettlement(site);
   };
 
   function drawSiteLinkHints() {
     ctx.save();
-    for (const site of [...currentSettlements(), ...currentRegions()]) {
+    for (const site of [...currentSettlements(), ...currentRegions(), ...currentLandmarks()]) {
       const linked = linkedSite(site);
       const broken = state.gm && brokenSiteLink(site);
       if (!linked && !broken) continue;
@@ -323,6 +408,8 @@ export function render(container, id) {
     [W, H] = kind.size(map);
     canvas.width = W;
     canvas.height = H;
+    // the GM's own picture may still be loading; draw again once it is here
+    if (kind.pictures && !picturesReady(map)) mapReady(map).then(() => { if (canvas.isConnected) rebuild(); });
     refreshLevelChips?.();
     refreshExtraPanel?.();
     refreshKeys();
@@ -430,18 +517,20 @@ export function render(container, id) {
     }
   }
 
-  // floor chips for multi-level kinds (dungeons); hidden at 1 level
+  // floor buttons for maps with several; players get only floors they may know
   const levelChips = el('div', { class: 'tool-row', style: 'margin-bottom:6px' });
   var refreshLevelChips = () => {
-    const count = kind.levelCount ? kind.levelCount(map) : 1;
-    levelChips.style.display = count > 1 ? '' : 'none';
-    levelChips.innerHTML = '';
-    for (let i = 0; i < count; i++) {
-      levelChips.append(el('button', {
-        class: i === level ? 'on' : '', title: `Show level ${i + 1}`,
-        onclick: () => { level = i; selected = null; rebuild(); refreshLists(); },
-      }, `L${i + 1}`));
-    }
+    const floors = mapLevels(map, state.gm);
+    levelChips.style.display = floors.length > 1 ? '' : 'none';
+    levelChips.replaceChildren(...floors.map(({ level: i, name }) => el('button', {
+      class: i === level ? 'on' : '', title: `Show ${name.toLowerCase()}`, 'aria-pressed': i === level ? 'true' : 'false',
+      onclick: () => { level = i; selected = null; rebuild(); refreshLists(); },
+    }, name)));
+  };
+  /** '-cellar' for exported file names, or nothing on a one-floor map. */
+  const floorSuffix = (m, floor) => {
+    const floors = mapLevels(m, true);
+    return floors.length > 1 ? `-${floors[floor].name.replace(/\W+/g, '-').toLowerCase()}` : '';
   };
   rebuild();
 
@@ -480,11 +569,15 @@ export function render(container, id) {
     for (let i = (map.stamps || []).length - 1; i >= 0; i--) {
       const s = map.stamps[i];
       if (!layers.stamps || overlayHidden(s) || !onLevel(s)) continue;
-      if (Math.hypot(s.x * W - p.x, s.y * H - p.y) < 16 * (s.size || 1)) return { obj: s, list: 'stamps' };
+      const dx = p.x - s.x * W, dy = p.y - s.y * H;
+      if (placedPiece(s.kind)) {
+        const a = (s.rot || 0) * Math.PI / 180, [rx, ry] = stampReach(s, map);
+        if (Math.abs(dx * Math.cos(a) + dy * Math.sin(a)) < rx + 2 && Math.abs(dy * Math.cos(a) - dx * Math.sin(a)) < ry + 2) return { obj: s, list: 'stamps' };
+      } else if (Math.hypot(dx, dy) < 16 * (s.size || 1)) return { obj: s, list: 'stamps' };
     }
     for (let i = (map.labels || []).length - 1; i >= 0; i--) {
       const lb = map.labels[i];
-      if (!layers.labels || !onLevel(lb)) continue;
+      if (!layers.labels || overlayHidden(lb) || !onLevel(lb)) continue;
       ctx.font = `italic ${lb.size}px Georgia, serif`;
       const hw = ctx.measureText(lb.text).width / 2 + 8;
       if (Math.abs(lb.x * W - p.x) < hw && Math.abs(lb.y * H - p.y) < lb.size * 0.75) return { obj: lb, list: 'labels' };
@@ -498,6 +591,20 @@ export function render(container, id) {
   }
 
   let dragging = null, painting = false, lastPaint = null;
+
+  // furniture settles on quarter squares, so rows line up and a wall is close
+  const settleOn = (v, max) => { const step = kind.pieceCell / 4; return clamp(Math.round(v / step) * step, 0, max); };
+  /** Anything put in a room players can't know about starts out secret. */
+  function keepSecret(item) {
+    if (item.secret || !hiddenSpots(map, false)(item)) return;
+    item.secret = true;
+    toast('Players can’t know about this room, so this is secret too.');
+  }
+  function turnPiece(s, by) {
+    const next = ((s.rot || 0) + by + 360) % 360;
+    if (next) s.rot = next; else delete s.rot;
+    save(); redraw();
+  }
 
   // 'brush' kinds append normalized strokes and re-apply them to the model.
   // Strokes are recorded at once, but applied and drawn once per frame
@@ -529,10 +636,21 @@ export function render(container, id) {
     save();
   }
 
-  // 'grid' kinds paint cells; the kind serializes its own map.grid
+  // 'grid' kinds paint cells; the kind serializes its own map.grid. A quick
+  // drag reports few points, so every cell on the way is painted, square by
+  // square: what is dug can be walked.
   function paintGrid(p) {
     const cx = Math.floor(p.x / kind.cellSize), cy = Math.floor(p.y / kind.cellSize);
-    if (!kind.paintCell(map, model, cx, cy, tool)) return;
+    let { cx: x, cy: y } = lastPaint || { cx, cy }, changed = false;
+    const wide = kind.tools.find((t) => t.name === tool)?.one ? 1 : squares, from = -Math.floor((wide - 1) / 2);
+    const dab = (a, b) => { for (let j = 0; j < wide; j++) for (let i = 0; i < wide; i++) changed = kind.paintCell(map, model, a + from + i, b + from + j, tool) || changed; };
+    if (!lastPaint) dab(cx, cy);
+    while (x !== cx || y !== cy) {
+      if (Math.abs(cx - x) >= Math.abs(cy - y)) x += Math.sign(cx - x); else y += Math.sign(cy - y);
+      dab(x, y);
+    }
+    lastPaint = { cx, cy };
+    if (!changed) return;
     base = kind.renderBase(map, model, 1, baseAnnotations({ gm: state.gm }));
     redraw();
     save();
@@ -552,18 +670,20 @@ export function render(container, id) {
       if (!hitRes && state.gm) {
         // generated/custom sites drag under the Move tool; region names don't
         const sh = hitSite(p);
-        if (sh && sh.via === 'seat' && (sh.site.custom || sh.site.kind === 'settlement')) {
+        if (sh && sh.via === 'seat' && !sh.site.box && (sh.site.custom || sh.site.kind !== 'region')) {
           siteDrag = { site: sh.site, x: sh.site.x, y: sh.site.y, moved: false };
         }
       }
       redraw();
       refreshLists();
     } else if (tool === 'stamp') {
-      const s = newStamp(p.x / W, p.y / H, {
+      const piece = placedPiece(stampOpts.kind);
+      const s = newStamp((piece ? settleOn(p.x, W) : p.x) / W, (piece ? settleOn(p.y, H) : p.y) / H, {
         kind: stampOpts.kind, size: stampOpts.size, secret: stampOpts.secret,
-        color: stampOpts.color || undefined,
+        color: stampOpts.color || undefined, rot: piece ? stampOpts.rot : 0,
       });
       if (level) s.level = level;
+      keepSecret(s);
       (map.stamps ??= []).push(s);
       selected = s.id;
       save(); redraw(); refreshLists();
@@ -579,6 +699,7 @@ export function render(container, id) {
     } else if (tool === 'marker') {
       const mk = newMarker(p.x / W, p.y / H, markerOpts);
       if (level) mk.level = level;
+      keepSecret(mk);
       (map.markers ??= []).push(mk);
       selected = mk.id;
       save(); redraw(); refreshLists();
@@ -587,6 +708,7 @@ export function render(container, id) {
       if (text?.trim()) {
         const lb = newLabel(p.x / W, p.y / H, text.trim(), labelSize);
         if (level) lb.level = level;
+        keepSecret(lb);
         (map.labels ??= []).push(lb);
         selected = lb.id;
         save(); redraw(); refreshLists();
@@ -594,7 +716,7 @@ export function render(container, id) {
     } else if (tool === 'key' && keyPanel) {
       const place = kind.keys.at(map, model, level, p.x, p.y, keySpace(kind, map));
       if (place) keyPanel.pick(place);
-      else toast('Nothing to key there. Click a room, a settlement, a landmark or, with the hex grid on, a hex.');
+      else toast(`Nothing to key there. Click ${kind.keyPlaces}.`);
     } else if ((kind.tools || []).some((t) => t.name === tool)) {
       painting = true; lastPaint = null;
       settling?.abort(); settling = null;
@@ -617,8 +739,9 @@ export function render(container, id) {
         for (const pt of dragging.pts) { pt[0] += dx; pt[1] += dy; }
         lastDragPos = p;
       } else {
-        dragging.x = clamp(p.x / W, 0, 1);
-        dragging.y = clamp(p.y / H, 0, 1);
+        const piece = placedPiece(dragging.kind);
+        dragging.x = clamp((piece ? settleOn(p.x, W) : p.x) / W, 0, 1);
+        dragging.y = clamp((piece ? settleOn(p.y, H) : p.y) / H, 0, 1);
       }
       redraw(); save();
     } else if (drawingPath) {
@@ -674,7 +797,9 @@ export function render(container, id) {
     if(brushed)flushDabs();
     dragging = null; painting = false; lastPaint = null;
     if(brushed&&(map.params?.generation==='1.8'||kind.rebuildAfterBrush?.(map)))settleBrush();
+    else if(painted&&kind.rebuildAfterPaint?.(map))rebuild(); // rooms and furniture follow the new walls
     else if(painted){refreshKeys();redraw();} // a repainted room can unplace its note
+    if(painted)syncClearEdits();
     history.end();syncHistory();
   });
   canvas.addEventListener('pointercancel',()=>{flushDabs();dragging=null;painting=false;drawingPath=null;siteDrag=null;history.end();syncHistory();save();redraw();});
@@ -711,13 +836,16 @@ export function render(container, id) {
     pendingAdd = null;
     suppressClick = true;
     canvas.style.cursor = 'default';
-    const noun = add.kind === 'region' ? 'region'
+    if (add.kind === 'spot') { void mapSpot(p); return; }
+    const noun = add.kind === 'region' ? 'region' : add.kind === 'landmark' ? add.label.toLowerCase()
       : add.townSize === 2 ? 'village'
         : add.townSize === 3 ? 'town' : 'city';
-    const name = prompt(`Name the new ${noun}:`, randomName(add.kind === 'region' ? 'region' : 'settlement'));
+    const name = prompt(`Name the new ${noun}:`, add.kind === 'landmark' ? landmarkName(makeRng(String(Math.random())), add.what, map.params?.era === 'modern')
+      : randomName(add.kind === 'region' ? 'region' : nameStyleForType('location', worldPeriod())));
     if (!name?.trim()) { refreshLists(); return; }
     const site = { id: uid(), kind: add.kind, name: name.trim(), x: clamp(p.x / W, 0, 1), y: clamp(p.y / H, 0, 1) };
-    if (add.kind !== 'region') {
+    if (add.kind === 'landmark') site.what = add.what;
+    else if (add.kind !== 'region') {
       site.size = add.size;
       site.townSize = add.townSize;
     }
@@ -736,6 +864,10 @@ export function render(container, id) {
       pendingAdd = null;
       canvas.style.cursor = 'default';
       refreshLists();
+    }
+    if (ev.key.toLowerCase() === 'r' && selected && !readOnly && !ev.ctrlKey && !ev.metaKey && !/INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) {
+      const s = (map.stamps || []).find((o) => o.id === selected);
+      if (s && placedPiece(s.kind)) turnPiece(s, ev.shiftKey ? 15 : 90);
     }
     if (ev.key === 'Delete' && selected && !readOnly) {
       map.markers = (map.markers || []).filter((m) => m.id !== selected);
@@ -756,12 +888,13 @@ export function render(container, id) {
       class: tool === name ? 'on' : '', title: title || '',
       onclick: (ev) => {
         tool = name;
-        panel.querySelectorAll('.tool-row button').forEach((b) => b.classList.remove('on'));
+        toolRow.querySelectorAll('button').forEach((b) => b.classList.remove('on'));
         ev.target.classList.add('on');
         canvas.style.cursor = name === 'move' ? 'default' : 'crosshair';
         markerOptsRow.style.display = name === 'marker' ? '' : 'none';
         labelOptsRow.style.display = name === 'label' ? '' : 'none';
-        brushOptsRow.style.display = (kind.paint === 'brush' && (kind.tools || []).some((t) => t.name === name)) ? '' : 'none';
+        const painter = (kind.tools || []).find((t) => t.name === name);
+        brushOptsRow.style.display = painter && !painter.one ? '' : 'none';
         stampOptsRow.style.display = name === 'stamp' ? '' : 'none';
         drawOptsRow.style.display = name === 'draw' ? '' : 'none';
       },
@@ -781,6 +914,13 @@ export function render(container, id) {
   }
 
   const p = map.params;
+
+  /** A generated floor plan nobody has touched: nothing to compare or lose. */
+  const untouched = () => kind.gridKind && !map.grid && !(map.grids || []).some(Boolean)
+    && !['markers', 'stamps', 'labels', 'paths'].some((k) => map[k]?.length) && !Object.keys(map.keys || {}).length;
+  function applyCandidate(candidate) {
+    replaceMapData(map,candidate);seedInput.value=map.seed;syncParamRows();rebuild();save();refreshLists();
+  }
 
   function confirmDiscardGrid() {
     if (kind.gridKind && (map.grid || (map.grids || []).some(Boolean))) {
@@ -812,6 +952,7 @@ export function render(container, id) {
     if (!changedSeed && !force) return;
     const candidate=structuredClone(map);candidate.seed=value;
     if(kind.gridKind){candidate.grid=null;candidate.grids=null;}
+    if(untouched()){applyCandidate(candidate);return;}
     await showGenerationPreview(candidate,'Regenerate map');seedInput.value=map.seed;
   }
 
@@ -819,13 +960,41 @@ export function render(container, id) {
   const paramSection = el('div', {});
   const paramRowEls = [];
   let syncTools = () => {}; // paint tools may also have show(params); set once the tool row exists
+  let syncVtt = () => {}; // the VTT export of a picture needs its grid
+  // a select's options: [value, label] rows, in groups when the kind has them
+  const optionNodes = (options) => (Array.isArray(options)
+    ? options.map((g) => el('optgroup', { label: g.label }, optionNodes(g.options)))
+    : Object.entries(options).map(([v, l]) => el('option', { value: v }, l)));
   const syncParamRows = () => {
     for (const { spec, row, input } of paramRowEls) {
       row.style.display = !spec.show || spec.show(p) ? '' : 'none';
+      if (typeof spec.options === 'function') { // options may follow other settings
+        const options = spec.options(p), now = JSON.stringify(options);
+        if (input.dataset.options !== now) { input.dataset.options = now; input.replaceChildren(...optionNodes(options)); }
+      }
       if(input.type==='checkbox')input.checked=!!(p[spec.key]??spec.absent);else input.value=String(p[spec.key]??spec.absent);
+      if(input.tagName==='SELECT'&&input.selectedIndex<0)input.selectedIndex=input.options.length-1; // e.g. more floors than this building has
     }
     syncTools();
+    syncVtt();
+    numbersRow.style.display = hasRoomNumbers() ? '' : 'none';
+    syncClearEdits();
   };
+  // player images can show room numbers, where the map draws any
+  const hasRoomNumbers = () => (typeof kind.numberedRooms === 'function' ? kind.numberedRooms(map) : !!kind.numberedRooms);
+  const numbered = kind.numbered || 'room';
+  const numbersRow = paramRow(`Player ${numbered} numbers`, el('input', {
+    type: 'checkbox', title: `Show ${numbered} numbers on player-safe images and VTT files. GM images always show them, with their names.`,
+    onchange: (ev) => { playerRoomNumbers = ev.target.checked; },
+  }));
+  const clearEditsButton = kind.clearEdits && !readOnly ? el('button', {
+    class: 'ghost small', onclick: () => {
+      if (!confirm(kind.clearEdits.confirm)) return;
+      kind.clearEdits.run(map);
+      rebuild(); save(); syncClearEdits();
+    },
+  }, kind.clearEdits.label) : el('span');
+  const syncClearEdits = () => { clearEditsButton.style.display = kind.clearEdits?.has(map) ? '' : 'none'; };
   for (const spec of kind.params || []) {
     const cur = () => p[spec.key] ?? spec.absent;
     // params can add/remove/rename generated sites — the site rows must not
@@ -842,7 +1011,9 @@ export function render(container, id) {
       }
       if(spec.preview){
         const candidate=structuredClone(map);candidate.params[spec.key]=value;
+        spec.adjust?.(candidate.params,{...p});
         if(spec.confirmGrid){candidate.grid=null;candidate.grids=null;}
+        if(untouched()){applyCandidate(candidate);return;}
         restore();await showGenerationPreview(candidate,`Preview ${spec.label.toLowerCase()}`,spec.regeneratesSites);restore();return;
       }
       if (spec.regeneratesSites
@@ -854,7 +1025,9 @@ export function render(container, id) {
         restore();
         return;
       }
+      const before = { ...p };
       p[spec.key] = value;
+      spec.adjust?.(p, before);
       restore();
       changed();
     };
@@ -885,14 +1058,12 @@ export function render(container, id) {
         },
       });
     } else { // select
-      const options = typeof spec.options === 'function' ? spec.options() : spec.options;
       input = el('select', {
         onchange: (ev) => {
           const value = spec.numeric ? Number(ev.target.value) : ev.target.value;
           commit(value, () => { ev.target.value = String(cur()); });
         },
-      }, Object.entries(options).map(([v, l]) =>
-        el('option', { value: v, selected: String(v) === String(cur()) }, l)));
+      }, typeof spec.options === 'function' ? [] : optionNodes(spec.options)); // syncParamRows picks the value
     }
     if (spec.title) input.title = spec.title;
     input.disabled = readOnly;
@@ -905,7 +1076,7 @@ export function render(container, id) {
   function restoreHistory(direction) {
     if(readOnly||state.worldId!==originWorld||previewController)return;
     if(!history[direction]())return;
-    selected=null;seedInput.value=map.seed;syncParamRows();rebuild();refreshLists();syncHistory();scheduleSave(e);
+    selected=null;seedInput.value=map.seed;syncParamRows();rebuild();refreshLists();refreshPicture();syncHistory();scheduleSave(e);
   }
   async function showGenerationPreview(candidate,title,prefixes=null) {
     if(readOnly||previewController||state.worldId!==originWorld)return false;
@@ -917,9 +1088,10 @@ export function render(container, id) {
     const cancel=el('button',{},'Keep current map');
     const links=generatedRecordCount(map.scaleLinks,prefixes),edits=generatedRecordCount(map.siteEdits,prefixes);
     const painted=!!(map.grid||map.grids?.some(Boolean))&&!candidate.grid&&!candidate.grids?.some(Boolean);
+    const stray=el('div',{class:'notice warn',style:'display:none',role:'status'});
     const dialog=el('dialog',{class:'map-generation-dialog','aria-label':title},
       el('h2',{},title),el('p',{},'Compare the result before applying. Your placed objects, terrain strokes, custom sites and linked entries are retained.'),
-      links||edits?el('div',{class:'notice warn'},`${links} generated-site links and ${edits} generated-site edits may no longer match this layout. Their records stay available for repair.`):null,
+      kind.keepPlaces?stray:links||edits?el('div',{class:'notice warn'},`${links} generated-site links and ${edits} generated-site edits may no longer match this layout. Their records stay available for repair.`):null,
       painted?el('div',{class:'notice warn'},'Applying replaces the painted floor layout. Undo can restore it.'):null,
       el('div',{class:'map-generation-compare'},el('figure',{},el('figcaption',{},'Current'),before),el('figure',{},el('figcaption',{},'Preview'),after)),
       progress,el('div',{class:'row'},cancel,apply));
@@ -931,11 +1103,18 @@ export function render(container, id) {
       controller.signal.addEventListener('abort',()=>close(false),{once:true});
       apply.onclick=()=>{
         if(state.worldId!==originWorld||getEntity(id)!==e||JSON.stringify(map)!==original){toast('The map changed while this preview was open. Generate a fresh preview.');close(false);return;}
-        replaceMapData(map,candidate);seedInput.value=map.seed;syncParamRows();rebuild();save();refreshLists();close(true);
+        applyCandidate(candidate);close(true);
       };
       const previewLevel=Math.min(level,(kind.levelCount?.(candidate)||1)-1);
       previewModel(candidate,kind,{signal:controller.signal,level:previewLevel,onProgress:p=>{progress.textContent=p<1?'Generating geography…':'Drawing the preview…';}}).then(nextModel=>{
-        if(finished)return;renderMap(after,candidate,{gm:state.gm,model:nextModel,level:previewLevel,hiddenLinkIds});progress.textContent='Preview ready. Nothing changes until you apply.';apply.disabled=false;
+        if(finished)return;
+        if(kind.keepPlaces){ // names, maps and notes follow their places into the new layout
+          const lost=kind.keepPlaces(candidate,model,nextModel),n=lost.names+lost.links;
+          if(candidate.placeNames||candidate.streetNames)nextModel=kind.buildModel(candidate,previewLevel);
+          const parts=[lost.names&&`${lost.names} ${lost.names===1?'name':'names'} you gave`,lost.links&&`${lost.links} linked ${lost.links===1?'map or note':'maps and notes'}`].filter(Boolean);
+          if(n){stray.textContent=`${parts.join(' and ')} ${n===1?'has':'have'} no place in this layout. Undo can bring ${n===1?'it':'them'} back.`;stray.style.display='';}
+        }
+        renderMap(after,candidate,{gm:state.gm,model:nextModel,level:previewLevel,hiddenLinkIds});progress.textContent='Preview ready. Nothing changes until you apply.';apply.disabled=false;
       }).catch(error=>{if(error.name==='AbortError')return;progress.textContent=`Could not generate the preview: ${error.message}`;});
     });
   }
@@ -963,11 +1142,12 @@ export function render(container, id) {
   };
   syncTools();
   toolRow.append(
-    toolBtn('stamp', '🏰 Place', 'Place a building or landmark: houses, castles, cities, forests…'),
+    kind.pieceCell ? toolBtn('stamp', '🪑 Place', 'Place furniture, props and symbols. Press R to turn the selected piece.')
+      : toolBtn('stamp', '🏰 Place', 'Place a building or landmark: houses, castles, cities, forests…'),
     toolBtn('draw', '✏️ Draw', 'Draw roads, rivers, borders, travel routes and walls'),
     toolBtn('marker', '📍 Marker'),
     toolBtn('label', '🔤 Label'));
-  const keyToolBtn = kind.keys && state.gm ? toolBtn('key', '🗝 Key', 'Click a room, settlement, landmark or hex to add a GM note') : null;
+  const keyToolBtn = kind.keys && state.gm ? toolBtn('key', '🗝 Key', `Click ${kind.keyPlaces} to add a GM note`) : null;
   if (keyToolBtn) toolRow.append(keyToolBtn);
   toolRow.querySelector('button').classList.add('on');
   if (keyToolBtn) {
@@ -990,9 +1170,11 @@ export function render(container, id) {
   }
   if (kind.journeys && state.gm) journeys = journeyPanel({ e, map, kind, model: () => model, save, redraw });
 
-  const brushOptsRow = el('div', { style: 'display:none' },
+  const brushOptsRow = el('div', { style: 'display:none' }, ...(kind.paint === 'grid' ? [paramRow('Brush width', el('select', {
+    onchange: (ev) => { squares = Number(ev.target.value); },
+  }, [1, 2, 3, 5, 8].map((v) => el('option', { value: v, selected: v === squares }, v === 1 ? '1 square' : `${v} squares`))))] : [
     paramRow('Brush size', slider(brush.r, 0.015, 0.12, 0.005, (v) => { brush.r = v; })),
-    paramRow('Strength', slider(brush.strength, 0.03, 0.2, 0.01, (v) => { brush.strength = v; })));
+    paramRow('Strength', slider(brush.strength, 0.03, 0.2, 0.01, (v) => { brush.strength = v; }))]));
 
   const markerOptsRow = el('div', { style: 'display:none' },
     paramRow('Shape', el('select', { onchange: (ev) => { markerOpts.shape = ev.target.value; } },
@@ -1044,15 +1226,26 @@ export function render(container, id) {
     return wrap;
   }
 
+  const stampColorRow = paramRow('Color', swatchRow(STAMP_COLORS, () => stampOpts.color, (c) => { stampOpts.color = c; }));
+  const stampTurnRow = paramRow('Turn', el('select', { title: 'Press R to turn a placed piece, Shift+R for a small turn.', onchange: (ev) => { stampOpts.rot = Number(ev.target.value); } },
+    [[0, 'Back at the top'], [90, 'Back to the right'], [180, 'Back at the bottom'], [270, 'Back to the left'], [45, 'Diagonal ↗'], [135, 'Diagonal ↘'], [225, 'Diagonal ↙'], [315, 'Diagonal ↖']].map(([v, l]) => el('option', { value: v }, l))));
+  const syncStampRows = () => {
+    const piece = placedPiece(stampOpts.kind);
+    stampColorRow.style.display = !piece || piece.tints ? '' : 'none';
+    stampTurnRow.style.display = piece ? '' : 'none';
+  };
+  const stampOptions = (kinds) => kinds.map((v) => el('option', { value: v }, stampLabel(v)));
   const stampOptsRow = el('div', { style: 'display:none' },
-    paramRow('Stamp', el('select', { onchange: (ev) => { stampOpts.kind = ev.target.value; } },
-      stampChoices.map((v) => el('option', { value: v, selected: v === stampOpts.kind }, STAMP_KINDS[v])))),
+    paramRow('Object', el('select', { onchange: (ev) => { stampOpts.kind = ev.target.value; syncStampRows(); } },
+      stampGroups.flatMap(([label, kinds]) => (label ? [el('optgroup', { label }, stampOptions(kinds))] : stampOptions(kinds))))),
+    stampTurnRow,
     paramRow('Size', slider(stampOpts.size, 0.6, 2.4, 0.1, (v) => { stampOpts.size = v; })),
-    paramRow('Color', swatchRow(STAMP_COLORS, () => stampOpts.color, (c) => { stampOpts.color = c; })),
+    stampColorRow,
     paramRow('🔒 Secret', el('input', {
       type: 'checkbox', title: 'Secret stamps are only visible in GM view and GM exports (the hidden fortress…)',
       onchange: (ev) => { stampOpts.secret = ev.target.checked; },
     })));
+  syncStampRows();
 
   const drawOptsRow = el('div', { style: 'display:none' },
     paramRow('Style', el('select', {
@@ -1098,7 +1291,7 @@ export function render(container, id) {
       onclick: async () => {
         if (obj.secret) {
           // revealing asks which session to log it on (1.9); hiding doesn't
-          const list = ['markers', 'stamps', 'paths'].find((l) => (map[l] || []).includes(obj));
+          const list = ['markers', 'stamps', 'labels', 'paths'].find((l) => (map[l] || []).includes(obj));
           obj.id ??= uid();
           if (!list || !(await confirmReveal(e, { kind: 'overlay', list, ref: obj.id }))) return;
         } else obj.secret = true;
@@ -1122,7 +1315,10 @@ export function render(container, id) {
       // keep the row's own site object current too — a Create click right
       // after typing must not resurrect the pre-rename name
       site.name = value;
-      if (site.custom) {
+      if (site.place != null) {
+        map.placeNames ??= {};
+        if (value.trim()) map.placeNames[site.place] = value.trim(); else delete map.placeNames[site.place];
+      } else if (site.custom) {
         const s = (map.sites || []).find((o) => customKey(o) === site.key);
         if (s) s.name = value;
       } else {
@@ -1138,7 +1334,7 @@ export function render(container, id) {
     // it must offer the [[wiki-link]] rewrite exactly like the entity page.
     const syncSiteRename = async (site, value) => {
       const name = value.trim();
-      const linked = site.kind === 'landmark' ? null : linkedSite(site);
+      const linked = linkedSite(site);
       let target = linked?.id === e.id ? e : linked;
       if (!name || !target || target.name.trim() === name) return;
       const promptName = target.name.trim();
@@ -1192,31 +1388,34 @@ export function render(container, id) {
       save(); rebuild(); refreshLists();
     };
     const siteRow = (site) => {
-      const target = site.kind === 'landmark' ? null : linkedSite(site);
-      const broken = site.kind === 'landmark' ? null : brokenSiteLink(site);
-      const drill = drillKindOf(site);
+      const plain = site.kind === 'feature'; // a name on the map and nothing more
+      const target = plain ? null : linkedSite(site);
+      const broken = plain ? null : brokenSiteLink(site);
+      const drill = drillKindOf(site) || 'map', drillMap = drillWord(site);
+      const what = site.kind === 'landmark' ? `${landmarkWord(map, site)}. ` : '';
       const repairTargets = broken ? [...state.entities.values()]
-        .filter((candidate) => candidate.id !== e.id && candidate.map?.kind === drill)
+        .filter((candidate) => candidate.id !== e.id && opens(site, candidate))
         .sort((a, b) => compareNames(a.name, b.name)) : [];
       if (!state.gm) {
         return el('div', { class: 'mk-row' },
           el('span', { style: 'flex:1;font-size:12.5px' }, site.name),
           el('button', {
-            class: 'ghost small', title: `Open ${target.name}'s ${drill} map`,
+            class: 'ghost small', title: `Open ${target.name}'s ${drillMap}`,
             onclick: () => { void openSite(site); },
           }, `Open ${drill}`));
       }
       return el('div', { class: 'mk-row' },
         el('input', {
           type: 'text', value: site.name,
-          title: 'Rename this site. Leave it blank to use the generated name.',
+          title: `${what}${site.custom ? 'Rename this site.' : 'Rename this site. Leave it blank to use the generated name.'}`,
+          placeholder: site.generated || '',
           oninput: (ev) => renameSite(site, ev.target.value),
           onchange: (ev) => { void queueSiteRename(site, ev.target.value); },
         }),
         broken ? el('select', {
           title: broken.reason === 'deleted'
-            ? `${site.name} was linked to a deleted entry. Choose another ${drill} map.`
-            : `Choose another ${drill} map for ${site.name}.`,
+            ? `${site.name} was linked to a deleted entry. Choose another ${drillMap}.`
+            : `Choose another ${drillMap} for ${site.name}.`,
           onchange: (ev) => {
             const chosen = getEntity(ev.target.value);
             ev.target.value = '';
@@ -1225,16 +1424,17 @@ export function render(container, id) {
         },
           el('option', { value: '' }, repairTargets.length ? 'Relink to…' : 'No maps to relink'),
           repairTargets.map((candidate) => el('option', { value: candidate.id }, candidate.name))) : null,
-        site.kind === 'landmark' ? null : el('button', {
+        plain ? null : el('button', {
           class: 'ghost small',
           title: target
-            ? `Open ${target.name}'s ${drill} map`
+            ? `Open ${target.name}'s ${drillMap}`
             : broken
               ? `This link is broken. Relink ${site.name} or create a replacement.`
-              : `Create a Location and ${drill} map for ${site.name}`,
+              : site.kind === 'landmark' ? `Make a map of ${site.name}: a building, a dungeon or a place outdoors`
+                : `Create a Location and ${drillMap} for ${site.name}`,
           onclick: () => { void openSite(site); },
         }, target ? `Open ${drill}` : broken ? `Recreate ${drill}` : `Create ${drill}`),
-        el('button', {
+        site.place != null ? null : el('button', {
           class: 'ghost',
           title: site.custom && !site.inherited ? 'Remove this added site' : 'Hide this site (restore below)',
           onclick: () => removeSite(site),
@@ -1250,7 +1450,7 @@ export function render(container, id) {
         },
       }, '↺'));
     const siteSection = (title, sites, hidden, addButtons) => {
-      const shown = state.gm ? sites : sites.filter((site) => site.kind !== 'landmark' && linkedSite(site));
+      const shown = state.gm ? sites : sites.filter((site) => site.kind !== 'feature' && linkedSite(site));
       if (!shown.length && !hidden.length && !addButtons?.length) return;
       listsWrap.append(el('h3', {}, title));
       const list = el('div', { class: 'marker-list' });
@@ -1263,9 +1463,9 @@ export function render(container, id) {
       class: 'ghost small',
       title,
       onclick: () => {
-        pendingAdd = add;
+        pendingAdd = typeof add === 'function' ? add() : add;
         canvas.style.cursor = 'crosshair';
-        toast('Click the map to place it (Esc cancels)');
+        toast(pendingAdd.kind === 'spot' ? 'Click the spot to map (Esc cancels)' : 'Click the map to place it (Esc cancels)');
       },
     }, label);
     if (siteKinds.size) {
@@ -1287,11 +1487,22 @@ export function render(container, id) {
             addBtn('+ City', 'Click the map to place a city.', { kind: 'settlement', size: 3, townSize: 4 }),
           ] : []);
       }
-      if (siteKinds.has('landmark') && state.gm) {
-        siteSection('Landmarks',
-          (model?.landmarks || []).map((lm) => ({ key: lm.key, name: lm.name, kind: 'landmark', custom: false })),
-          hiddenEntries.filter(([key]) => key.startsWith('landmark:')), []);
+      if (siteKinds.has('landmark')) {
+        const kinds = canAdd && kind.landmarkKinds?.(map);
+        if (kinds && !kinds[landmarkKind]) landmarkKind = Object.keys(kinds)[0];
+        siteSection('Landmarks', currentLandmarks(), hiddenEntries.filter(([key]) => key.startsWith('landmark:')), kinds ? [
+          el('select', { 'aria-label': 'Kind of landmark to add', onchange: (ev) => { landmarkKind = ev.target.value; } },
+            Object.entries(kinds).map(([key, label]) => el('option', { value: key, selected: key === landmarkKind }, label))),
+          addBtn('+ Add', 'Click the map to place this landmark.', () => ({ kind: 'landmark', what: landmarkKind, label: kinds[landmarkKind] })),
+        ] : []);
       }
+      if (siteKinds.has('feature') && state.gm) {
+        siteSection('Named places', featureSites(map, model), hiddenEntries.filter(([key]) => key.startsWith('feature:')), []);
+      }
+    }
+    if (hasSpots(map) && state.gm && !readOnly) {
+      listsWrap.append(el('div', { class: 'tool-row', style: 'margin-top:8px' },
+        addBtn('🎯 Map a spot…', 'Click anywhere on this map to make a close-up map of that spot, to suit what is there. A secret marker links to it.', { kind: 'spot' })));
     }
 
     if (shown(map.markers).length) {
@@ -1315,9 +1526,11 @@ export function render(container, id) {
       const sl = el('div', { class: 'marker-list' });
       for (const s of shown(map.stamps)) {
         sl.append(el('div', { class: 'mk-row', style: selected === s.id ? 'outline:1px dashed #7fd7ff;border-radius:4px' : '' },
-          el('span', { class: 'legend-swatch', style: `background:${s.color}` }),
+          placedPiece(s.kind) && !readOnly
+            ? el('button', { class: 'ghost small', title: 'Turn a quarter (R; Shift+R turns it a little)', 'aria-label': `Turn the ${stampLabel(s.kind).toLowerCase()}`, onclick: () => { selected = s.id; turnPiece(s, 90); } }, '↻')
+            : el('span', { class: 'legend-swatch', style: `background:${s.color || '#c9b184'}` }),
           el('input', {
-            type: 'text', value: s.label || '', placeholder: `(${STAMP_KINDS[s.kind] || s.kind})`,
+            type: 'text', value: s.label || '', placeholder: `(${stampLabel(s.kind)})`,
             disabled: readOnly,
             oninput: (ev) => { s.label = ev.target.value; save(); redraw(); },
             onfocus: () => { selected = s.id; redraw(); },
@@ -1326,10 +1539,10 @@ export function render(container, id) {
       }
       listsWrap.append(sl);
     }
-    if ((map.labels || []).filter(onLevel).length) {
+    if (shown(map.labels).length) {
       listsWrap.append(el('h3', {}, 'Labels'));
       const ll = el('div', { class: 'marker-list' });
-      for (const lb of (map.labels || []).filter(onLevel)) {
+      for (const lb of shown(map.labels)) {
         ll.append(el('div', { class: 'mk-row', style: selected === lb.id ? 'outline:1px dashed #7fd7ff;border-radius:4px' : '' },
           el('input', {
             type: 'text', value: lb.text,
@@ -1341,7 +1554,7 @@ export function render(container, id) {
             disabled: readOnly,
             onchange: (ev) => { lb.size = Number(ev.target.value); save(); redraw(); },
           }, [[16, 'S'], [24, 'M'], [34, 'L'], [48, 'XL']].map(([v, l]) => el('option', { value: v, selected: Number(v) === lb.size }, l))),
-          deleteBtn('labels', lb)));
+          secretBtn(lb), deleteBtn('labels', lb)));
       }
       listsWrap.append(ll);
     }
@@ -1376,21 +1589,28 @@ export function render(container, id) {
   let imageExport=null;
   const imageProgress=el('div',{class:'muted small',role:'status'}),imageCancel=el('button',{class:'ghost small',hidden:true,onclick:()=>imageExport?.abort()},'Cancel export');
 
+  /** Players must not get a floor only a secret door leads to. */
+  function floorForPlayers() {
+    if (mapLevels(map, false).some((f) => f.level === level)) return true;
+    toast('Players can’t know about this floor: only a secret door leads to it.', 5000);
+    return false;
+  }
+
   async function exportPng(gm) {
-    if(imageExport||gm&&!state.gm||state.worldId!==originWorld)return;
+    if(imageExport||gm&&!state.gm||state.worldId!==originWorld||(!gm&&!floorForPlayers()))return;
     const controller=new AbortController();imageExport=controller;imageCancel.hidden=false;
     const valid=()=>!controller.signal.aborted&&state.worldId===originWorld&&canvas.isConnected&&(!gm||state.gm);
     try{
       imageProgress.textContent='Saving current edits…';await requireSaved();if(!valid())return;
       const draft=structuredClone(map),floor=level,scale=exportScale,snapshot=JSON.stringify([...state.entities]);
       imageProgress.textContent='Preparing image…';await new Promise(r=>setTimeout(r,30));if(!valid())return;
-      const next=await previewModel(draft,kind,{signal:controller.signal,level:floor});if(!valid())return;
+      const next=await previewModel(draft,kind,{signal:controller.signal,level:floor});await mapReady(draft);if(!valid())return;
       imageProgress.textContent='Drawing print resolution…';await new Promise(r=>setTimeout(r,0));if(!valid())return;
       const out=el('canvas');renderMap(out,draft,{gm,scale,level:floor,model:next,roomNumbers:playerRoomNumbers,hiddenLinkIds:hiddenOverlayLinkIds(draft,state.entities.values())});
       imageProgress.textContent='Encoding PNG…';const blob=await new Promise(resolve=>out.toBlob(resolve,'image/png'));if(!valid())return;
       if(!blob)throw Error('The browser could not encode this image. Try a lower resolution.');
       if(snapshot!==JSON.stringify([...state.entities]))throw Error('Content changed during export. Export again to use its current visibility.');
-      const suffix=(gm?'gm':'player')+(scale>1?`@${scale}x`:''),floorName=(kind.levelCount?.(draft)||1)>1?`-L${floor+1}`:'';
+      const suffix=(gm?'gm':'player')+(scale>1?`@${scale}x`:''),floorName=floorSuffix(draft,floor);
       const name=`${e.name.replace(/\W+/g,'-').toLowerCase()}-map${floorName}-${suffix}.png`;
       downloadBlob(blob,name);imageProgress.textContent='PNG downloaded.';
       const b64=await blobToBase64(blob);if(!valid())return;
@@ -1400,13 +1620,22 @@ export function render(container, id) {
   }
 
   async function exportUvtt(gm) {
-    const out = el('canvas');
-    renderMap(out, map, { gm, scale: exportScale, level, roomNumbers: playerRoomNumbers, hiddenLinkIds });
+    if (!gm && !floorForPlayers()) return;
+    await mapReady(map);
+    let out = el('canvas');
+    const frame = pictureFrame(map, exportScale);
+    // the tabletop draws its own grid over a picture
+    renderMap(out, frame ? { ...map, params: { ...map.params, grid: 'none' } } : map, { gm, scale: exportScale, level, roomNumbers: playerRoomNumbers, hiddenLinkIds });
+    if (frame) {
+      const cut = el('canvas', { width: frame.width, height: frame.height }), k = exportScale;
+      cut.getContext('2d').drawImage(out, frame.x * k, frame.y * k, frame.w * k, frame.h * k, 0, 0, frame.width, frame.height);
+      out = cut;
+    }
     const imageBase64 = out.toDataURL('image/png').split(',')[1];
     const text = universalVttText(map, imageBase64, {
       gm, level, scale: exportScale, model,
     });
-    const floor = (kind.levelCount ? kind.levelCount(map) : 1) > 1 ? `-L${level + 1}` : '';
+    const floor = floorSuffix(map, level);
     const edition = gm ? 'gm' : 'player';
     const name = `${e.name.replace(/\W+/g, '-').toLowerCase()}-map${floor}-${edition}.uvtt`;
     const blob = new Blob([text], { type: 'application/json' });
@@ -1419,23 +1648,45 @@ export function render(container, id) {
     }
   }
 
-  const vttExportSection = supportsUniversalVtt(map) ? el('div', {},
+  const vttExportSection = kind.pictures ? el('div', {}) : supportsUniversalVtt(map) ? vttSection() : el('span');
+  function vttSection() { return el('div', {},
     el('h3', {}, 'Export to VTT'),
     el('div', { class: 'muted small', style: 'margin-bottom:6px' },
-      `Universal VTT for the ${kind.levelCount ? 'current floor' : 'map'}: embedded PNG, grid-aligned walls, doors, and visible drawn wall paths.`),
+      kind.pictures ? 'Universal VTT: the picture cut to whole squares, with the walls you drew on it.'
+        : `Universal VTT for the ${kind.levelCount ? 'current floor' : 'map'}: embedded PNG, grid-aligned walls, doors, and visible drawn wall paths.`),
     el('div', { class: 'tool-row' },
       el('button', { onclick: () => exportUvtt(false) }, 'UVTT · player-safe'),
-      state.gm ? el('button', { onclick: () => exportUvtt(true) }, 'UVTT · GM') : el('span'))) : el('span');
+      state.gm ? el('button', { onclick: () => exportUvtt(true) }, 'UVTT · GM') : el('span')));
+  }
+  // a picture can go to a tabletop once it has squares
+  if (kind.pictures) {
+    syncVtt = () => vttExportSection.replaceChildren(supportsUniversalVtt(map) ? vttSection()
+      : readOnly ? '' : el('div', { class: 'muted small', style: 'margin-top:6px' }, 'For a virtual tabletop, set the grid to Squares and line it up with the picture. Walls you draw go along.'));
+    syncVtt();
+  }
 
+  const picture = kind.pictures && !readOnly ? picturePanel({ map, changed: () => { rebuild(); save(); } }) : null;
+  if (picture) {
+    // the seed panel's place: undo and redo change the pictures too
+    refreshPicture = picture.refresh;
+    canvas.addEventListener('dragover', (ev) => { if (ev.dataTransfer?.types.includes('Files')) ev.preventDefault(); });
+    canvas.addEventListener('drop', (ev) => { const file = ev.dataTransfer?.files[0]; if (file) { ev.preventDefault(); void picture.drop(file); } });
+  }
+  // the maps this place is on, to climb back up
+  const above = visibleEntities().filter((x) => x.id !== e.id && x.map && (Object.values(x.map.scaleLinks || {}).includes(e.id)
+    || [...(x.map.markers || []), ...(x.map.stamps || [])].some((m) => m.to === e.id && (state.gm || !m.secret)))).slice(0, 4);
   panel.append(
     el('div', { class: 'row', style: 'margin-bottom:6px' },
       el('a', { href: `#/e/${e.id}` }, `← ${e.name}`),
       el('span', { class: 'spacer' }),
       el('span', { class: 'type-badge' }, kind.label)),
+    above.length ? el('div', { class: 'small', style: 'margin:-2px 0 8px' }, '⬑ On the map of ', above.flatMap((x, i) => [i ? ', ' : '', el('a', { href: `#/map/${x.id}` }, x.name)])) : el('span'),
     readOnly ? el('div', { class: 'notice', style: 'margin-bottom:10px' }, '👁 Player preview is read-only. Secret markers are hidden.') : el('span'),
     readOnly ? el('span') : el('div', { class: 'tool-row' }, undoButton, redoButton), layerControls,
-    el('h3', {}, 'Generator'),
-    el('div', { class: 'param-row' },
+    // what a map was made from can give a secret away (a "speakeasy"), so
+    // player preview leaves the generator out
+    picture ? picture.element : el('span'),
+    readOnly ? el('span') : el('div', {}, el('h3', {}, kind.seedless ? 'Grid and scale' : 'Generator'), kind.seedless ? el('span') : el('div', { class: 'param-row' },
       el('label', {}, 'Seed'), seedInput,
       el('button', {
         title: 'Random seed', disabled: readOnly, onclick: () => {
@@ -1448,17 +1699,11 @@ export function render(container, id) {
         },
       }, '↻')),
     paramSection,
-    !readOnly && kind.clearEdits?.has(map) ? el('button', {
-      class: 'ghost small', onclick: () => {
-        if (!confirm(kind.clearEdits.confirm)) return;
-        kind.clearEdits.run(map);
-        rebuild(); save();
-      },
-    }, kind.clearEdits.label) : el('span'),
-    readOnly ? el('span') : paramRow('Compass', el('input', {
+    clearEditsButton,
+    paramRow('Compass', el('input', {
       type: 'checkbox', checked: !!map.compass, title: 'Draw a compass rose in the corner',
       onchange: (ev) => { map.compass = ev.target.checked; save(); redraw(); },
-    })),
+    }))),
     levelChips,
     el('h3', {}, 'Tools'),
     readOnly ? el('div', { class: 'muted small' }, 'Editing disabled in player preview.') : toolRow,
@@ -1475,20 +1720,18 @@ export function render(container, id) {
     }, [[1, 'screen'], [2, 'print'], [3, 'large print'], [4, 'poster']].map(([k, use]) =>
       el('option', { value: k, selected: k === exportScale },
         `${k}× — ${W * k} × ${H * k} px (${use})`)))),
-    kind.numberedRooms ? paramRow('Player room numbers', el('input', {
-      type: 'checkbox', checked: playerRoomNumbers,
-      title: 'Show room numbers on player-safe images and VTT files. GM images always show them; players never see IN or GOAL.',
-      onchange: (ev) => { playerRoomNumbers = ev.target.checked; },
-    })) : el('span'),
+    numbersRow,
     el('div', { class: 'tool-row' },
       el('button', { onclick: () => exportPng(false) }, 'PNG · player-safe'),
       state.gm ? el('button', { onclick: () => exportPng(true) }, 'PNG · GM') : el('span')),
     imageProgress,imageCancel,
     vttExportSection,
     el('div', { class: 'muted small', style: 'margin-top:10px' },
-      'Everything autosaves. Anything marked 🔒 stays hidden from players. 🏰 Place adds buildings and landmarks. ✏️ Draw adds roads, rivers, borders, routes and walls; finish a border where it began to enclose an area. Linked items appear in the numbered PDF key and open their entry on double-click. Select an item and press Delete to remove it.'),
-    el('div', { class: 'muted small', style: 'margin-top:6px' },
-      'On world and region maps, click a settlement or region name to open the next map scale. Use ✋ Move to drag towns and region seats. The lists on the right let you rename, add, hide and repair linked sites.'));
+      `Everything autosaves. Anything marked 🔒 stays hidden from players. ${kind.pieceCell ? '🪑 Place adds furniture and props; press R to turn the selected piece.' : '🏰 Place adds buildings and landmarks.'} ✏️ Draw adds roads, rivers, borders, routes and walls; finish a border where it began to enclose an area. Linked items appear in the numbered PDF key and open their entry on double-click. Select an item and press Delete to remove it.`),
+    kind.siteKinds ? el('div', { class: 'muted small', style: 'margin-top:6px' },
+      kind.siteKinds.includes('settlement')
+        ? 'Click a settlement or region name to open the next map scale, or a landmark to make a map of it. Use ✋ Move to drag towns, landmarks and region seats. The lists on the right let you rename, add, hide and repair linked sites.'
+        : 'Click a named building to make a map of it, or open the one it has.') : el('span'));
 
   container.append(el('div', { class: 'mapedit-layout' },
     el('div', { class: 'mapedit-canvas-wrap' }, canvas),

@@ -11,14 +11,18 @@ function moduleUrl(file) {
 const catalog = require('../public/systems/coc7.json').skills;
 const load = file => import(moduleUrl(path.resolve(__dirname, '../public/js/sheets', file)));
 
-test('CoC exports include every base skill and preserve saved values, specialties and flags without mutation', async () => {
+test('CoC exports include every common skill and preserve saved values, specialties and flags without mutation', async () => {
   const { completeSkills } = await load('cocskills.js');
   const data = { characteristics: { DEX: 65, EDU: 71 }, dodge: 42, skills: [
     { name: 'Accounting', value: 0, improve: true, occupational: true },
     { name: 'Science (Astronomy)', value: 63 },
   ] };
   const before = JSON.stringify(data), skills = completeSkills(data, catalog);
-  for (const s of catalog) assert.ok(skills.some(row => row.name === s.name), s.name);
+  const has = (rows, name) => rows.some(row => row.name === name);
+  for (const s of catalog) assert.equal(has(skills, s.name), !s.uncommon && !s.era, s.name);
+  // modern skills print in the modern day, uncommon ones only once an investigator has them
+  const modern = completeSkills({ ...data, era: 'Modern', skills: [{ name: 'Hypnosis', value: 21 }] }, catalog);
+  for (const s of catalog) assert.equal(has(modern, s.name), !s.uncommon || s.name === 'Hypnosis', s.name);
   assert.deepEqual(skills.find(s => s.name === 'Accounting'), data.skills[0]);
   assert.equal(skills.find(s => s.name === 'Dodge').value, 42);
   assert.equal(skills.find(s => s.name === 'Language (Own)').value, 71);

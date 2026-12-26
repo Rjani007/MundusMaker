@@ -7,25 +7,15 @@ import { el, uid } from '../util.js';
 import { randomName } from '../names.js';
 import { surprisePickButton } from './sheetlib.js';
 import { familiarHtml } from './familiar.js';
+import { field, input, area, refocus, plural, radios } from './creatorui.js';
 import * as R from './vtmrules.js';
+import { autoKindred, FORMER_LIVES } from './vtmauto.js';
 
 const dots = (n) => '●'.repeat(Math.max(0, n));
 const ring = (n, max) => dots(n) + '○'.repeat(Math.max(0, max - n));
 const tag = (text, cls = '') => el('span', { class: `v5-tag${cls ? ` ${cls}` : ''}` }, text);
 const srcTag = (data, src) => (src ? tag(data.sources?.[src] || src, 'src') : null);
-const field = (title, control) => {
-  control.setAttribute('aria-label', title);
-  return el('label', { class: 'creator-field' }, el('span', { class: 'small' }, title), control);
-};
-const input = (d, key, placeholder = '', attrs = {}) => el('input', { value: d[key] ?? '', placeholder, oninput: (ev) => { d[key] = ev.target.value; }, ...attrs });
-const area = (d, key, placeholder = '', rows = 3) => {
-  const t = el('textarea', { rows, placeholder, oninput: (ev) => { d[key] = ev.target.value; } });
-  t.value = d[key] || '';
-  return t;
-};
 const wiki = (href, label) => (/^https?:\/\//.test(href || '') ? el('a', { class: 'small', href, target: '_blank', rel: 'noopener' }, label) : null);
-const refocus = (selector) => document.querySelector(selector)?.focus();
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const signed = (n) => `${n > 0 ? '+' : '−'}${Math.abs(n)}`;
 
 /** Old drafts kept whole data objects; this one keeps names. */
@@ -35,12 +25,35 @@ function tidy(d) {
   return d;
 }
 
-/** Choice buttons that behave as one radio group. */
-function radios(label, options, value, onPick) {
-  return el('div', { class: 'v5-radios', role: 'radiogroup', 'aria-label': label }, options.map((o) => el('button', {
-    type: 'button', role: 'radio', class: `v5-radio${o.value === value ? ' on' : ''}`, 'aria-checked': String(o.value === value),
-    disabled: !!o.disabled, title: o.title || null, onclick: () => onPick(o.value),
-  }, o.label, o.note ? el('span', { class: 'v5-why' }, o.note) : null)));
+// ---------- one press, whole vampire ----------
+
+const CHOICES = ['clan', 'clanKind', 'attributes', 'skillDist', 'skills', 'specialties', 'age', 'generation', 'predator', 'predSpecialty', 'predSpecialtyName', 'predDiscipline', 'predChoose', 'predDistribute',
+  'thinMerits', 'thinFlaws', 'affinity', 'discPrimary', 'discSecondary', 'powers', 'ritual', 'ceremony', 'merits', 'convictions', 'name', 'concept', 'sect', 'ambition', 'desire', 'appearance', 'trueAge', 'apparentAge', 'dateOfBirth', 'dateOfDeath'];
+const chosen = (d) => JSON.stringify(Object.fromEntries(CHOICES.filter((k) => d[k] != null && d[k] !== '').map((k) => [k, d[k]])));
+
+/** d.auto = { from: what the player had chosen themselves, made: what came out }, so
+ *  another press starts over from their own choices and asks before undoing later edits. */
+function buildForMe(d, ctx) {
+  if (d.auto && d.auto.made !== chosen(d) && !confirm('Replace the changes you have made since?')) return;
+  const from = d.auto?.from || chosen(d);
+  for (const k of CHOICES) delete d[k];
+  Object.assign(d, JSON.parse(from), d.quickAge ? { age: d.quickAge } : {});
+  autoKindred(d, ctx.data, { life: d.quickLife || '' });
+  d.auto = { from, made: chosen(d) };
+  ctx.go('review');
+}
+
+function hurryBox(d, ctx) {
+  const choice = (key, label, any, options) => {
+    const select = el('select', { 'aria-label': label, onchange: (ev) => { d[key] = ev.target.value; ctx.changed(); } }, el('option', { value: '' }, any), options.map(([value, text]) => el('option', { value }, text)));
+    select.value = d[key] || '';
+    return select;
+  };
+  return el('div', { class: 'choice-detail' }, el('strong', {}, 'In a hurry?'),
+    el('p', { class: 'small muted' }, 'Build a complete, legal vampire now, touchstones included. What you have chosen yourself stays, and every step stays open for changes.'),
+    el('div', { class: 'row' }, choice('quickAge', 'Age for the quick build', 'Any age', ctx.data.ages.map((a) => [a.key, a.label])),
+      choice('quickLife', 'Former life for the quick build', 'Any former life', FORMER_LIVES.map((x) => [x, x])),
+      el('button', { type: 'button', class: 'primary', onclick: () => buildForMe(d, ctx) }, '🎲 Build one for me')));
 }
 
 // ---------- placing a fixed set of ratings (attributes and skills) ----------
@@ -79,6 +92,7 @@ const clanStep = {
     const data = ctx.data, clan = R.clanOf(d, data);
     const pick = (c) => {
       if (clan?.name !== c.name) {
+        const untouched = d.auto && d.auto.made === chosen(d);
         d.clan = c.name;
         d.clanKind = c.thinBlood ? 'thin' : c.caitiff ? 'caitiff' : '';
         d.discPrimary = ''; d.discSecondary = ''; d.powers = {}; d.ritual = ''; d.ceremony = '';
@@ -88,11 +102,14 @@ const clanStep = {
         const p = R.predatorOf(d, data);
         if (p && R.predatorStatus(p, d, data)) d.predator = '';
         if (!R.predatorOptional(d, data) && d.predator === 'none') d.predator = '';
+        // a new clan after a quick build is the player's own choice for the next one
+        if (untouched) d.auto = { from: JSON.stringify({ ...JSON.parse(d.auto.from), clan: d.clan }), made: chosen(d) };
       }
       ctx.update();
     };
     return el('div', {},
       el('p', { class: 'small muted' }, 'Your clan decides the Disciplines you wake with, your bane and the compulsion your Beast drives you to. Caitiff have no clan; thin-bloods are barely Kindred at all.'),
+      hurryBox(d, ctx),
       el('div', { class: 'wiz-card-actions' }, surprisePickButton(data.clans, pick)),
       el('div', { class: 'choice-grid v5-cards' }, data.clans.map((c) => el('button', {
         type: 'button', class: `choice-card${clan?.name === c.name ? ' selected' : ''}`, 'aria-pressed': String(clan?.name === c.name), onclick: () => pick(c),
@@ -554,7 +571,7 @@ const identityStep = {
     const sects = el('datalist', { id: 'v5-sects' }, data.sects.map((s) => el('option', { value: s })));
     const bane = clan?.caitiff ? 'Caitiff have no clan bane.' : clan?.thinBlood ? 'Thin-bloods have no clan bane (the Clan Curse flaw gives them one).' : '';
     return el('div', {},
-      el('div', { class: 'row' }, field('Name', name), el('button', { type: 'button', class: 'ghost', onclick: () => { d.name = randomName('person'); name.value = d.name; } }, '🎲 Suggest a name')),
+      el('div', { class: 'row' }, field('Name', name), el('button', { type: 'button', class: 'ghost', onclick: () => { d.name = randomName('person-modern'); name.value = d.name; } }, '🎲 Suggest a name')),
       el('div', { class: 'v5-fields' },
         field('Concept', input(d, 'concept', 'e.g. Disgraced paramedic')),
         field('Chronicle', input(d, 'chronicle', 'The game this character is for')),
@@ -585,6 +602,7 @@ const reviewStep = {
     const wrap = el('div', {});
     if (issues.length) wrap.append(el('div', { class: 'notice warn' }, el('strong', {}, 'Still to do'), el('ul', {}, issues.map(([step, msg]) => el('li', {}, `${step}: ${msg}`)))));
     else wrap.append(el('div', { class: 'notice' }, 'Everything checks out. Create the character to add the sheet to your world; it stays editable there.'));
+    if (d.auto) wrap.append(el('div', { class: 'row' }, el('button', { type: 'button', class: 'ghost small', onclick: () => buildForMe(d, ctx) }, '🎲 Build another'), el('span', { class: 'small muted' }, 'A different vampire. What you chose yourself stays.')));
     const age = R.ageOf(d, data);
     if (age?.xp) wrap.append(el('p', { class: 'small' }, `As ${/^[aeiou]/i.test(age.label) ? 'an' : 'a'} ${age.label.toLowerCase()} they start with ${age.xp} XP. Spend it from the sheet editor’s Spend XP panel, which checks the costs and records each purchase.`));
     try {

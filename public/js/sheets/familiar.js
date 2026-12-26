@@ -17,8 +17,9 @@
 // Page space: 100 x 129 units, portrait (US Letter's shape), like all three
 // publishers' sheets. On A4 the page is scaled to fit and centered, so it never clips.
 
-import { ABILITY_NAMES, SKILLS, mod, fmtMod, profBonus, passivePerception, skillBonus } from './dndrules.js';
+import { ABILITY_NAMES, SKILLS, mod, fmtMod, profBonus, passivePerception, skillBonus, usesText } from './dndrules.js';
 import { sliderAria, damageAria, attrsHtml } from './sheetaria.js';
+import { backstoryText } from './cocrules.js';
 
 const PORTRAIT = [100, 129];
 const LABELS = { dnd2024: 'D&D 2024', vtm5: 'VAMPIRE: THE MASQUERADE V5', coc7: 'CALL OF CTHULHU 7TH EDITION' };
@@ -26,6 +27,8 @@ export const FAMILIAR_SYSTEMS = Object.keys(LABELS);
 // V5's layout is measured from Renegade's sheet, so sheets open in it; the
 // others stay opt-in until testers approve them.
 export const FAMILIAR_DEFAULT_SYSTEMS = ['vtm5'];
+/** A V5 mortal has no clan, Hunger or Blood Potency, so the vampire's sheet would be mostly blank. */
+export const fitsFamiliar = (system, data) => !(system === 'vtm5' && data?.mortal);
 
 /**
  * The layout a sheet of `system` shows: the GM's choice for that game (a
@@ -238,7 +241,7 @@ const COL1 = { x: 2, w: 15.2 }, COL2 = { x: 19.4, w: 15.7 }, RIGHT = { x: 36.7, 
 // the width a dnd-text section wraps its lines to: exactly what it draws
 const dndTextW = (w, cols = 1) => (w - 1.6) / cols - 0.9;
 // casting times as players write them in the narrow column
-export const shortTime = (t) => str(t).replace(/,.*$/, '').replace(/^1 bonus action$|^bonus action$/i, 'Bonus').replace(/^1 (action|reaction)$/i, (_, w) => cap(w))
+export const shortTime = (t) => str(t).replace(/\s*[,(].*$/, '').replace(/^1 bonus action$|^bonus action$/i, 'Bonus').replace(/^1 (action|reaction)$/i, (_, w) => cap(w))
   .replace(/\bminutes?\b/i, 'min').replace(/\bhours?\b/i, 'hr');
 
 function dndRows(h, footer = 0) { return Math.max(0, Math.floor((h - DND_TEXT.top + DND_TEXT.line - 0.9 - footer) / DND_TEXT.line)); }
@@ -345,7 +348,7 @@ export function spellList(d) {
   for (const [list, note] of [[sc.cantrips, ''], [sc.alwaysPrepared, 'Always prepared'], [sc.prepared, ''], [sc.spellbook, 'Spellbook']]) {
     for (const nm of list || []) if (!found.has(nm)) { const detail = d.spellDetails?.find((s) => s.name === nm) || {}; found.set(nm, { ...detail, level: detail.level ?? (list === sc.cantrips ? 0 : undefined), name: nm, note }); }
   }
-  for (const s of d.innateSpells || []) if (!found.has(s.name)) found.set(s.name, { ...(d.spellDetails?.find((x) => x.name === s.name) || {}), ...s, note: s.uses ? `${s.uses}/Long Rest` : (s.source || 'Innate') });
+  for (const s of d.innateSpells || []) if (!found.has(s.name)) found.set(s.name, { ...(d.spellDetails?.find((x) => x.name === s.name) || {}), ...s, note: usesText(s.uses) || s.source || 'Innate' });
   return [...found.values()].sort((a, b) => (a.level ?? 99) - (b.level ?? 99) || a.name.localeCompare(b.name));
 }
 
@@ -975,7 +978,8 @@ function cocSkillGrid(d, cont) {
       const sp = take(group);
       if (sp) return cell(sp.name, sp, '');
     }
-    return cell(COC_SHORT[slot] || slot, s, baseOf(slot), !COC_NO_TICK.has(slot));
+    const label = slot === 'Language (Own)' && d.ownLanguage ? `${d.ownLanguage} (Own)` : COC_SHORT[slot] || slot;
+    return cell(label, s, baseOf(slot), !COC_NO_TICK.has(slot));
   }));
   // everything else fills the free rows, the plain blank ones first
   for (const pass of [(c) => c.blank && !c.group, (c) => c.blank]) {
@@ -999,8 +1003,8 @@ function coc(d, name) {
   const db = d.damageBonus && d.damageBonus !== '0' ? d.damageBonus : '';
   const weapons = [{ name: 'Unarmed', skill: brawl, damage: `1D3${db ? ` + ${db}` : ' + DB'}`, range: '—', attacks: '1', ammo: '—', malf: '—' }, ...(d.weapons || [])];
   if (weapons.length > 6) cont.push({ title: 'All weapons', text: d.weapons.map((w) => `${w.name} · ${w.skill}% · ${w.damage} · ${w.range || ''}`).join('\n') });
-  const b = d.backstory || {};
-  const backLeft = [['Personal Description', b.description], ['Ideology/Beliefs', b.ideology], ['Significant People', b.significantPeople], ['Meaningful Locations', b.meaningfulLocations], ['Treasured Possessions', b.treasuredPossessions], ['Traits', b.traits]];
+  const b = d.backstory || {}, told = (k) => backstoryText(d, k);
+  const backLeft = [['Personal Description', told('description')], ['Ideology/Beliefs', told('ideology')], ['Significant People', told('significantPeople')], ['Meaningful Locations', told('meaningfulLocations')], ['Treasured Possessions', told('treasuredPossessions')], ['Traits', told('traits')]];
   const backRight = [['Injuries & Scars', b.injuries], ['Phobias & Manias', b.phobias], ['Arcane Tomes, Spells & Artifacts', b.tomes], ['Encounters with Strange Entities', b.encounters]];
   const leftH = (69 - 3.4) / 6, rightH = (69 - 3.4) / 4, rowsIn = (h) => Math.max(1, Math.floor((h - 2.0) / 2.4));
   const entry = ([title, text], h) => ({ title, text: area(text, 43.4, rowsIn(h), 1.2, 'serif', cont, title) });
@@ -1027,6 +1031,7 @@ function coc(d, name) {
     sec('coc-fellows', 'Fellow investigators', 51, 89, 46, 15, { rows: (d.fellows || []).slice(0, 8).map((f) => { const [char, player] = str(f).split(/\s+[—-]\s+/); return [char || '', player || '']; }) }),
     sec('coc-lines', 'Notes', 3, 105, 94, 21, { text: area(d.notes, 92, Math.floor((21 - 3.6) / 2.4), 1.2, 'serif', cont, 'Notes'), columns: 1 }),
   ];
+  if (b.story) cont.push({ title: 'My story', text: b.story });
   if ((d.fellows || []).length > 8) cont.push({ title: 'Fellow investigators', text: d.fellows.join('\n') });
   return { system: 'coc7', size: PORTRAIT, font: 'serif', pages: [page1, page2], continuations: cont, notice: NOTICES.coc7 };
 }

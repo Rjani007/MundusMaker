@@ -16,7 +16,7 @@ async function client(t) {
     setWorld() {},
     listWorlds: async () => [{ id: 'one' }, { id: 'two' }],
     acceptWorldSnapshot() {},
-    readWorldSnapshot: async () => ({ world: { name: 'World', types: { npc: {}, session: {}, spell: {}, handout: {} } }, entities: [structuredClone(entity)], issues: [] }),
+    readWorldSnapshot: async () => ({ world: { name: 'World', types: { npc: {}, session: {}, spell: {}, handout: {}, quest: {} } }, entities: [structuredClone(entity)], issues: [] }),
     putEntity: async (draft, wid) => {
       writes.push({ wid, draft: structuredClone(draft) });
       if (gate) await gate;
@@ -33,7 +33,8 @@ async function client(t) {
   globalThis[key] = { api };
   const src = fs.readFileSync(path.join(__dirname, '../public/js/state.js'), 'utf8')
     .replace("import { api } from './api.js';", `const { api } = globalThis.${key};`)
-    .replace("import { slugify, uid, readSetting, writeSetting } from './util.js';", "const slugify = (s) => s.toLowerCase(), uid = () => 'test-id', readSetting = () => null, writeSetting = () => {};");
+    .replace("import { slugify, uid, readSetting, writeSetting } from './util.js';", "const slugify = (s) => s.toLowerCase(), uid = () => 'test-id', readSetting = () => null, writeSetting = () => {};")
+    .replace("import { periodOf } from './period.js';", 'const periodOf = () => null;');
   const state = await import('data:text/javascript;base64,' + Buffer.from(src).toString('base64'));
   await state.init();
   t.after(async () => { fail = false; gate = null; await state.flushSaves(); delete globalThis[key]; });

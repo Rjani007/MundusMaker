@@ -1,8 +1,11 @@
 // Export-only defaults: never write untrained skills back into investigator data.
+// Uncommon skills, and modern ones outside the modern day, print only once an
+// investigator has them.
 export function completeSkills(data, catalog) {
   const saved = data.skills || [];
   const names = new Set(saved.map(s => s.name.trim().toLowerCase()));
-  const missing = catalog.filter(s => !names.has(s.name.toLowerCase())).map(s => ({
+  const modern = /modern/i.test(data.era || '');
+  const missing = catalog.filter(s => !names.has(s.name.toLowerCase()) && !s.uncommon && (!s.era || modern)).map(s => ({
     name: s.name,
     value: s.name === 'Dodge' ? (data.dodge ?? Math.floor((data.characteristics?.DEX ?? 50) / 2))
       : s.base === 'EDU' ? (data.characteristics?.EDU ?? 50) : s.base,

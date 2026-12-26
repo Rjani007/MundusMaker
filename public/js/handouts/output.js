@@ -1,6 +1,7 @@
 import { projectHandout } from './handoutcore.js';
 import { layoutHandout, cardSheets, pageImageNames } from './layout.js';
 import { MAP_KINDS, renderMap, hiddenOverlayLinkIds } from '../maps/mapcore.js';
+import { mapReady } from '../maps/pictures.js';
 import { makeRng } from '../util.js';
 
 const FONTS = { serif: ['DejaVuSerif', 'DejaVuSerif-Bold', 'DejaVuSerif-Italic'], sans: ['DejaVuSans', 'DejaVuSans-Bold', 'DejaVuSans-Oblique'] };
@@ -43,10 +44,11 @@ async function loadImage(url, signal) {
 // (secret overlays, links to hidden entries and generator guidance are left
 // out), cropped, aged and torn along a jagged edge seeded by the URL. Only the
 // map ID and crop are stored; the pixels are made here, at export time.
-function mapFragment(url, context) {
+async function mapFragment(url, context) {
   const [, id, cropText, levelText] = url.split(':');
   const entry = context.entities instanceof Map ? context.entities.get(id) : null;
   if (!entry?.map || !MAP_KINDS[entry.map.kind]) return null;
+  await mapReady(entry.map);
   const [cx, cy, cw, ch] = cropText.split(',').map(Number);
   const full = document.createElement('canvas');
   renderMap(full, entry.map, { gm: false, scale: 2, level: Number(levelText) || 0, hiddenLinkIds: hiddenOverlayLinkIds(entry.map, context.entities.values()) });
@@ -88,7 +90,7 @@ export async function prepareHandouts(entities, context, { signal, onProgress = 
     model.title = normalize(model.title, model.p.font);
     model.blocks.forEach(b => { if (b.text) b.text = normalize(b.text, model.p.font); });
     const urls = new Set([model.image, ...model.blocks.filter(b => b.kind === 'image').map(b => b.url)].filter(Boolean));
-    for (const url of urls) { abort(signal); if (!images.has(url)) images.set(url, url.startsWith('mapfrag:') ? mapFragment(url, context) : await loadImage(url, signal)); }
+    for (const url of urls) { abort(signal); if (!images.has(url)) images.set(url, url.startsWith('mapfrag:') ? await mapFragment(url, context) : await loadImage(url, signal)); }
     const layout = layoutHandout(model, measure, images); pages.push(...layout.pages); layout.warnings.forEach(w => warnings.add(w));
     onProgress((i + 1) / entities.length); await breathe();
   }

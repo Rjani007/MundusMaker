@@ -55,9 +55,14 @@ export function localAsset(value, worldId) {
   try { const file = decodeURIComponent(raw.slice(prefix.length)); return file && !/[\/\\]/.test(file) && !file.includes('..') ? raw : null; } catch { return null; }
 }
 
+/** "| Rope | 1 gp |" → "Rope · 1 gp"; the |---|---| line under a heading row goes. */
+const tableLines = (text) => (/^\|.*\|/m.test(text) ? text.split(/\r?\n/).filter((l) => !/^\|(?:\s*:?-+:?\s*\|)+\s*$/.test(l))
+  .map((l) => (/^\|.*\|/.test(l) ? l.trim().replace(/^\||\|$/g, '').split(/\|(?![^[]*\]\])/).map((c) => c.trim()).filter(Boolean).join(' · ') : l)).join('\n') : text);
+
 export function plainText(text, entities, gm) {
   const all = entities instanceof Map ? [...entities.values()] : entities || [];
-  return String(text || '').replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, name, alias) => {
+  // to-dos become boxes both handout fonts have, and a table's row one spaced line
+  return tableLines(String(text || '').replace(/^- \[([ xX])\](?: |$)/gm, (_, x) => (x === ' ' ? '□ ' : '■ '))).replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, name, alias) => {
     const target = all.find(e => e.id === name || e.name?.toLowerCase() === name.trim().toLowerCase());
     return target && (gm || !target.gmOnly) ? alias || target.name : '[unavailable reference]';
   }).replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')

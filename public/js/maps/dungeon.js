@@ -1,16 +1,24 @@
 // Dungeon map generator: rooms + MST corridors + doors on a cell grid.
 // The grid is editable — once the user paints, the edited grid is stored on the
 // map (map.grid) and used instead of regenerating from the seed.
+//
+// When the map says params.plan === 'full' the furnished plans take over
+// (dungeonplans.js, drawn by dungeonart.js); everything below is the older,
+// plain layouts, frozen for the maps that use them.
 
 import { makeRng } from '../util.js';
 import { connectRooms, dungeonPurpose } from './floorplans.js';
+import { isDungeonPlan, delveParams, delveModel, newDelveParams } from './dungeonplans.js';
+import { renderDelveBase } from './dungeonart.js';
 
 export const CELL = 22;
 export const FLOOR = 1, SOLID = 0, DOOR = 2, STAIR_DOWN = 3, STAIR_UP = 4;
 
-export function defaultDungeonParams() {
-  return { cols: 42, rows: 27, rooms: 9, loops: 0.25, style: 'rooms', levels: 1 };
-}
+/** What a new dungeon starts with: a furnished plan (dungeonplans.js). Reading an
+ *  existing map goes through OLD_DEFAULTS instead, so a map without `plan`
+ *  keeps the plain layout it has always had. */
+export const defaultDungeonParams = newDelveParams;
+const OLD_DEFAULTS = { cols: 42, rows: 27, rooms: 9, loops: 0.25, style: 'rooms', levels: 1 };
 
 export const DUNGEON_STYLES = {
   rooms: 'Rooms & corridors', caves: 'Natural caves',
@@ -18,7 +26,7 @@ export const DUNGEON_STYLES = {
 };
 
 export function dungeonSize(map) {
-  const p = { ...defaultDungeonParams(), ...(map.params || {}) };
+  const p = isDungeonPlan(map) ? delveParams(map.params) : { ...OLD_DEFAULTS, ...(map.params || {}) };
   return [p.cols * CELL, p.rows * CELL];
 }
 
@@ -230,13 +238,14 @@ function generateSewer(p, seedStr) {
 
 /** Generate one level's grid from seed + params. Level 0 consumes exactly what it always has. */
 export function generateDungeonGrid(map, level = 0) {
+  if (isDungeonPlan(map)) return delveModel({ ...map, grid: null, grids: null }, level);
   if (map.params?.generation==='1.8') {
     const legacy={...map,seed:map.seed+':v18:topology',params:{...map.params,generation:'legacy'}};
     const model=generateDungeonGrid(legacy,level);
     connectRooms(model.grid,model.cols,model.rows);
     return {...model,...dungeonPurpose(model.grid,model.cols,model.rows),generation:'1.8'};
   }
-  const p = { ...defaultDungeonParams(), ...(map.params || {}) };
+  const p = { ...OLD_DEFAULTS, ...(map.params || {}) };
   const seedStr = level ? `${map.seed}:L${level}` : map.seed;
   if (p.style === 'caves') return generateCaves(p, seedStr);
   if (p.style === 'crypt') return generateCrypt(p, seedStr);
@@ -372,7 +381,8 @@ function carveStairs(all, generated, map, cols, rows) {
  * map.grid and simply ignore the rest.
  */
 export function dungeonGrid(map, level = 0) {
-  const p = { ...defaultDungeonParams(), ...(map.params || {}) };
+  if (isDungeonPlan(map)) return delveModel(map, level);
+  const p = { ...OLD_DEFAULTS, ...(map.params || {}) };
   const levels = dungeonLevels(map);
   if (levels === 1) {
     if (map.grid) return parseGrid(map.grid, p);
@@ -441,6 +451,7 @@ export function dungeonRooms(grid, cols, rows) {
 // draw exactly as before. See baseAnnotations() in mapcore.js.
 export function renderDungeonBase(map, model, scale = 1, show = {}) {
   const m = model || dungeonGrid(map);
+  if (m.plan === 'delve') return renderDelveBase(m, scale, show, CELL, map.params.look);
   const { grid, cols, rows } = m;
   const W = cols * CELL, H = rows * CELL;
   const base = document.createElement('canvas');

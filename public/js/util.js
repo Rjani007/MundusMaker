@@ -195,7 +195,7 @@ export function clamp(v, lo, hi) {
  * exactly one KEPT die is a d20 — which reduces to the old n===1 rule and
  * extends naturally to advantage/disadvantage.
  */
-export function rollDice(notation) {
+export function rollDice(notation, rng = Math.random) {
   const m = String(notation).replace(/\s+/g, '')
     .match(/^(\d{1,3})?d(\d{1,4})(?:(kh|kl|dh|dl)(\d{1,2}))?([+-]\d{1,3})?$/i);
   if (!m) return null;
@@ -204,7 +204,7 @@ export function rollDice(notation) {
   if (n < 1 || sides < 2) return null;
   if (op && (opN < 1 || opN > n)) return null;
   const rolls = [];
-  for (let i = 0; i < n; i++) rolls.push(1 + Math.floor(Math.random() * sides));
+  for (let i = 0; i < n; i++) rolls.push(1 + Math.floor(rng() * sides));
   let kept = rolls, dropped = [];
   if (op) {
     const sorted = [...rolls].map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v);

@@ -5,7 +5,7 @@
 // a record holds references and times only, never text. `reveals` is GM-only
 // data; no export reads it.
 
-export const OVERLAY_LISTS = { markers: 'marker', stamps: 'stamp', paths: 'drawing' };
+export const OVERLAY_LISTS = { markers: 'marker', stamps: 'stamp', labels: 'label', paths: 'drawing' };
 
 /**
  * The flag a reveal spec points at: { kind: 'entry' } | { kind: 'block', ref }

@@ -197,6 +197,57 @@ test('Call of Cthulhu specialisms fill their own rows; untrained extras stay off
   }
 });
 
+test('Call of Cthulhu: own language, unnamed specialisms and a story that needs both boxes', async () => {
+  const { TEMPLATES, planFill } = await load('sheets/officialsheets.js');
+  const flows = { 'coc7-chaosium-1920s': ['background_my_story_1', 'background_my_story_2', 'skill_language_own_name'], 'coc7-chaosium-modern': ['MyStory', 'MyStory1', 'SkillDef_OwnLanguage'] };
+  for (const [id, [one, two, own]] of Object.entries(flows)) {
+    const t = TEMPLATES.find((x) => x.id === id);
+    const names = [...new Set([...Object.keys(t.fields), ...Object.values(t.slots).flat(2), one, two])];
+    const form = fakeForm(names, (n) => (/(_check|_Chk)$/.test(n) ? 'checkbox' : 'text'));
+    for (const f of form.fields) if (f.name === one || f.name === two) Object.assign(f, { multiline: true, da: '/LiberationSansNarrow 11.6 Tf 0 g', widgets: [{ page: 1, rect: [48, 644, 302, 751] }] });
+    const story = (n) => Array.from({ length: n }, (_, i) => `Sentence ${i + 1} of the story says one ordinary thing.`).join(' ');
+    const data = { characteristics: { EDU: 70 }, ownLanguage: 'Welsh', skills: [{ name: 'Science', value: 41 }, { name: 'Language (Own)', value: 70 }], backstory: { traits: 'Stubborn', story: story(5) }, keyConnection: 'traits', hp: { max: 11, current: 9 } };
+    let plan = planFill('coc7', data, 'Harriet', form);
+    assert.equal(plan.fill[own], 'Welsh', id);
+    assert.equal(plan.fill[t.slots.Science[0][1]], '41');
+    assert.ok(!plan.fill[t.slots.Science[0][0]], 'the sheet prints Science itself, so nothing is written on the line');
+    assert.ok(Object.values(plan.fill).includes('Key connection: Stubborn'));
+    assert.equal(plan.fill[one], story(5));
+    assert.equal(plan.fill[two], undefined, 'a short story stays in the first box');
+    data.backstory.story = story(14);
+    plan = planFill('coc7', data, 'Harriet', form);
+    assert.ok(plan.fill[two], 'a long one carries on');
+    assert.equal(`${plan.fill[one]} ${plan.fill[two]}`, story(14), 'without losing a word');
+    assert.deepEqual(plan.tight, []);
+    assert.equal(plan.layout[one].size, plan.layout[two].size, 'both boxes are written at one size');
+    data.backstory.story = story(200);
+    plan = planFill('coc7', data, 'Harriet', form);
+    assert.deepEqual(plan.tight, ['My story'], 'text no size can hold is reported');
+    plan = planFill('coc7', data, 'Harriet', form, { [two]: '' });
+    assert.equal(plan.fill[two], undefined, 'a box the GM blanked stays blank');
+  }
+});
+
+test('long text shrinks to fit its box and sits on printed rules', async () => {
+  const { layoutText } = await load('sheets/pdfform.js');
+  const words = (n) => Array.from({ length: n }, () => 'word').join(' ');
+  const plain = layoutText(words(10), 250, 53, { size: 11.6 });
+  assert.equal(plain.size, 11.6);
+  assert.ok(plain.fits);
+  const long = layoutText(words(90), 250, 53, { size: 11.6 });
+  assert.ok(long.fits && long.size < 11.6 && long.size >= 5, `size ${long.size}`);
+  assert.ok(!layoutText(words(900), 250, 53, { size: 11.6 }).fits);
+  const rule = { gap: 14.07, first: 16.4 }, ruled = layoutText(words(30), 250, 107, { size: 11.6, rule });
+  for (let i = 1; i < ruled.lines.length; i++) assert.ok(Math.abs(ruled.y(i - 1) - ruled.y(i) - rule.gap) < 0.01, 'one line to a gap');
+  const dense = layoutText(words(150), 250, 107, { size: 11.6, rule });
+  assert.ok(dense.fits);
+  for (let i = 0; i < dense.lines.length; i++) {
+    // no printed rule passes through the letters of any line
+    const base = dense.y(i), fromTop = 107 - base;
+    for (let r = rule.first; r < 107; r += rule.gap) assert.ok(r <= fromTop - dense.size * 0.7 || r >= fromTop + dense.size * 0.2, `rule at ${r} crosses line ${i}`);
+  }
+});
+
 test('V5 dots, damage and humanity reach their boxes', async () => {
   const { TEMPLATES, planFill } = await load('sheets/officialsheets.js');
   const t = TEMPLATES.find((x) => x.id === 'vtm5-renegade');

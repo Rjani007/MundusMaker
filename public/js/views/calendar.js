@@ -1,6 +1,6 @@
-// The in-world calendar: months and how long they are, the odd day that belongs
-// to no month, the ages years are counted in, and the current date.
-// Route #/calendar — replaces the dashboard's cramped Calendar card.
+// The in-world calendar. A month at a time on top (monthview.js); below it the
+// months and how long they are, the odd day that belongs to no month, the week
+// and the moons, the ages years are counted in, and the current date.
 //
 // NOTHING IS WRITTEN TO world.json BY OPENING THIS PAGE. Every control renders
 // from calMonths()/slotsOf(), which supply the defaults (30-day months, no
@@ -16,13 +16,16 @@
 // removed — and only when nothing is dated in it. Do not add drag handles.
 
 import { el, toast, slugify, uid, helpTip } from '../util.js';
-import { state, visibleEntities, scheduleWorldSave } from '../state.js';
-import { calMonths, slotsOf, formatDate } from '../calendar.js';
+import { state, visibleEntities, scheduleWorldSave, worldPeriod } from '../state.js';
+import { calMonths, slotsOf, formatDate, leapRule, weekdaysOf, weekdayOf, weekdayName, moonAge, daysBetween, isRecurring } from '../calendar.js';
+import { CALENDARS, withCalendar, keptDays } from '../calendarpresets.js';
+import { monthView } from './monthview.js';
 
 export function render(container) {
   const w = state.world;
   const cal = (w.calendar ??= {});   // state.js already guarantees this; no save is scheduled
-  const save = scheduleWorldSave;
+  // the month on top follows every change made below it
+  const save = () => { scheduleWorldSave(); view.refresh(); };
   const era = () => w.era || '';
 
   /**
@@ -142,22 +145,126 @@ export function render(container) {
 
   function refreshWarn() {
     monthWarn.innerHTML = '';
+    const months = calMonths(cal), leap = leapRule(cal)?.month;
+    const rows = [];
     // Only complain about a length the user actually declared. A world that has
     // never touched monthDays is only *defaulting* to 30 and gets no warning.
-    if (!Array.isArray(cal.monthDays)) return;
-    const months = calMonths(cal);
-    const rows = [];
-    months.forEach((m, i) => {
-      const over = datedWhere((d) => !d.special && d.month === i + 1 && Number.isFinite(d.day) && d.day > m.days);
-      if (over.n) rows.push({ name: m.name || `Month ${i + 1}`, days: m.days, ...over });
+    if (Array.isArray(cal.monthDays)) months.forEach((m, i) => {
+      // a leap month has its extra day in some years, and in "every year"
+      const length = (d) => (leap === i + 1 ? slotsOf(cal, d.year).find((s) => s.month === leap)[isRecurring(d) ? 'most' : 'days'] : m.days);
+      const over = datedWhere((d) => !d.special && d.month === i + 1 && Number.isFinite(d.day) && d.day > length(d));
+      if (over.n) rows.push({ said: `${m.name || `Month ${i + 1}`} is ${plural(m.days, 'day', 'days')}: `, ...over });
     });
-    if (!rows.length) return;
-    monthWarn.append(el('div', { class: 'notice warn', style: 'margin-top:12px' },
-      'Some dates fall past the end of their month. Nothing was changed — they are kept and shown exactly as written.',
-      rows.map((r) => el('div', { class: 'small', style: 'margin-top:6px' },
-        `${r.name} is ${plural(r.days, 'day', 'days')}: `,
-        r.names.join(', '),
-        r.hidden ? `${r.names.length ? ' + ' : ''}${plural(r.hidden, 'GM-only entry', 'GM-only entries')}` : ''))));
+    const beyond = months.length ? datedWhere((d) => !d.special && d.month > months.length) : { n: 0 };
+    if (!rows.length && !beyond.n) return;
+    const line = (r) => el('div', { class: 'small', style: 'margin-top:6px' }, r.said, r.names.join(', '),
+      r.hidden ? `${r.names.length ? ' + ' : ''}${plural(r.hidden, 'GM-only entry', 'GM-only entries')}` : '');
+    if (rows.length) monthWarn.append(el('div', { class: 'notice warn', style: 'margin-top:12px' },
+      'Some dates fall past the end of their month. Nothing was changed — they are kept and shown exactly as written.', rows.map(line)));
+    if (beyond.n) monthWarn.append(el('div', { class: 'notice warn', style: 'margin-top:12px' },
+      'Some dates name a month this calendar does not have. They are kept, and show the month as a number.', line({ said: '', ...beyond })));
+  }
+
+  // ---------- ready-made calendars ----------
+
+  /** Everything the page can swap, put back or redrawn in one go. */
+  function swapCalendar(next) {
+    for (const key of Object.keys(cal)) delete cal[key];
+    Object.assign(cal, next);
+    scheduleWorldSave();
+    if (page.isConnected) { container.innerHTML = ''; render(container); }
+  }
+  function useCalendar(preset) {
+    const dates = [...state.entities.values()].map((e) => e.date).filter(Boolean), before = structuredClone(cal), n = preset.months.length;
+    const next = withCalendar(cal, preset, [...dates, cal.todayDate]);
+    // the printed "today" follows, unless the GM wrote something of their own there
+    if (cal.today && cal.today === formatDate(cal.todayDate, cal, era())) next.today = formatDate(cal.todayDate, next, era());
+    if (calMonths(cal).length) {
+      const example = dates.find((d) => d.month && !d.special) || (cal.todayDate?.month ? cal.todayDate : null), lost = dates.filter((d) => !d.special && d.month > n).length;
+      const kept = keptDays(cal, preset, [...dates, cal.todayDate]).map((ic) => ic.name || ic.id);
+      if (!confirm([`Use “${preset.label}”?`, 'It replaces the months, special days, week and moons. Ages, today’s date and the dates on your entries stay as they are.',
+        example ? `A date keeps its day and the number of its month, so ${formatDate(example, cal, era())} will read ${formatDate(example, next, era())}.` : '',
+        lost ? `${plural(lost, 'entry is', 'entries are')} dated in a month this calendar doesn’t have, and will show it as a number.` : '',
+        kept.length ? `${kept.join(', ')} will stay, because something is dated there.` : ''].filter(Boolean).join('\n\n'))) return;
+    }
+    swapCalendar(next);
+    toast(`Your world now uses “${preset.label}”.`, 9000, { label: 'Undo', onAction: () => {
+      if (state.world !== w) { toast('Go back to that world to undo this.', 4000); return; }
+      swapCalendar(before);
+    } });
+  }
+  function readyMade() {
+    const note = el('p', { class: 'muted small', style: 'margin:8px 0 0' });
+    const describe = () => { note.textContent = CALENDARS.find((c) => c.key === choice.value).note; };
+    const choice = el('select', { 'aria-label': 'Ready-made calendar', onchange: describe }, CALENDARS.map((c) => el('option', { value: c.key }, c.label)));
+    choice.value = worldPeriod() === 'fantasy' ? 'seasons' : 'real';
+    describe();
+    return el('div', {}, el('div', { class: 'cal-add', style: 'margin-top:0' }, choice,
+      el('button', { type: 'button', onclick: () => useCalendar(CALENDARS.find((c) => c.key === choice.value)) }, 'Use this calendar')), note);
+  }
+
+  // ---------- week, leap days and moons ----------
+
+  const weekWrap = el('div', {});
+  /** The day both are set by: today, or the first of the year the page shows. */
+  function known() {
+    const t = cal.todayDate;
+    return t && t.day && !t.special && daysBetween(t, t, cal) === 0 ? { year: t.year, month: t.month, day: t.day } : { year: view.year(), month: 1, day: 1 };
+  }
+  const weekInput = el('input', {
+    value: weekdaysOf(cal).join(', '), placeholder: 'e.g. Sunday, Monday, Tuesday…', 'aria-label': 'Days of the week, in order', style: 'flex:1;min-width:0',
+    oninput: (ev) => {
+      const names = ev.target.value.split(',').map((n) => n.trim()).filter(Boolean);
+      cal.weekdays = names.length ? names : undefined;
+      save(); refreshWeek(); refreshPreview();
+    },
+  });
+
+  function refreshWeek() {
+    const months = calMonths(cal), week = weekdaysOf(cal), day = known(), dayText = formatDate(day, cal, era()), rule = leapRule(cal);
+    const rows = [];
+    if (!months.length) { weekWrap.replaceChildren(el('div', { class: 'muted small' }, 'These need months first.')); return; }
+    if (week.length) {
+      const pick = el('select', { 'aria-label': `Weekday of ${dayText}`, onchange: (ev) => { cal.weekAnchor = { ...known(), weekday: Number(ev.target.value) }; save(); refreshPreview(); } },
+        week.map((n, i) => el('option', { value: i }, n)));
+      pick.value = String(weekdayOf(day, cal) ?? 0);
+      rows.push(el('div', { class: 'cal-row' }, el('span', { class: 'cal-unit' }, `${dayText} is a`), pick));
+    }
+    const setLeap = (every, month) => { cal.leap = every >= 1 ? { month, every } : undefined; save(); refreshWarn(); refreshWeek(); };
+    const every = el('input', { class: 'cal-days', type: 'number', min: 0, step: 1, value: rule?.every ?? '', placeholder: 'never', 'aria-label': 'A leap year comes every how many years',
+      onchange: (ev) => setLeap(Math.round(Number(ev.target.value)) || 0, rule?.month ?? months.length) });
+    const month = el('select', { 'aria-label': 'Month with the leap day', disabled: !rule, onchange: (ev) => { cal.leap = { ...rule, month: Number(ev.target.value) }; save(); refreshWarn(); refreshWeek(); } },
+      months.map((m, i) => el('option', { value: i + 1 }, m.name || `Month ${i + 1}`)));
+    month.value = String(rule?.month ?? months.length);
+    rows.push(el('div', { class: 'cal-row' }, el('span', { class: 'cal-unit' }, 'Leap year every'), every, el('span', { class: 'cal-unit' }, 'years, with one more day in'), month));
+    if (rule?.skip) rows.push(el('div', { class: 'muted small', style: 'margin:0 0 8px' }, `Not every ${rule.skip} years${rule.keep ? `, though again every ${rule.keep}` : ''}. Changing the number drops that exception.`));
+    for (const moon of cal.moons || []) rows.push(moonRow(moon, day, dayText));
+    rows.push(el('div', { class: 'cal-add' }, el('button', { type: 'button', onclick: () => {
+      (cal.moons ??= []).push({ name: cal.moons?.length ? '' : 'Moon', cycle: 30, on: known(), age: 0 });
+      save(); refreshWeek();
+    } }, '+ Add moon')));
+    weekWrap.replaceChildren(...rows);
+  }
+  function moonRow(moon, day, dayText) {
+    const age = moonAge(day, moon, cal);
+    return el('div', { class: 'cal-row' },
+      el('input', { class: 'cal-name', value: moon.name || '', placeholder: 'Name of the moon', 'aria-label': 'Name of the moon', oninput: (ev) => { moon.name = ev.target.value; save(); } }),
+      // the row stays put while it is typed in; the ones that follow from it redraw above
+      el('input', { class: 'cal-days cal-cycle', type: 'number', min: 4, step: 'any', value: moon.cycle ?? 30, 'aria-label': 'Days from one full moon to the next', oninput: (ev) => {
+        const v = Number(ev.target.value);
+        if (v >= 4) { const past = moonAge(known(), moon, cal) ?? 0; Object.assign(moon, { cycle: v, on: known(), age: Math.min(past, v) }); save(); }
+      } }),
+      el('span', { class: 'cal-unit' }, 'days from full to full, last full'),
+      el('input', { class: 'cal-days', type: 'number', min: 0, step: 1, value: age == null ? '' : Math.floor(age + 0.5) % Math.max(1, Math.round(Number(moon.cycle))), 'aria-label': `Days since it was full, on ${dayText}`, oninput: (ev) => {
+        const v = Number(ev.target.value);
+        if (ev.target.value.trim() && v >= 0) { Object.assign(moon, { on: known(), age: v }); save(); }
+      } }),
+      el('span', { class: 'cal-unit' }, `days before ${dayText}`),
+      xBtn(`Remove ${moon.name || 'this moon'}`, () => {
+        cal.moons = (cal.moons || []).filter((m) => m !== moon);
+        if (!cal.moons.length) cal.moons = undefined;
+        save(); refreshWeek();
+      }));
   }
 
   // ---------- special (intercalary) days ----------
@@ -387,6 +494,14 @@ export function render(container) {
     oninput: (ev) => { cal.today = ev.target.value.trim() || undefined; save(); },
   });
 
+  /** Today was moved in the month above. */
+  function todayMoved() {
+    todayYear.value = cal.todayDate?.year ?? '';
+    todayDay.value = cal.todayDate?.day ?? '';
+    todayText.value = cal.today || '';
+    fillSlotOptions(); refreshTodayLine(); refreshWeek(); refreshPreview();
+  }
+
   const todayLine = el('div', { class: 'cal-preview' });
   const useBtn = el('button', {
     class: 'small',
@@ -402,8 +517,8 @@ export function render(container) {
   }, '↓ Use as the printed date');
 
   function refreshTodayLine() {
-    const s = formatDate(cal.todayDate, cal, era());
-    todayLine.textContent = s || '—';
+    const s = formatDate(cal.todayDate, cal, era()), weekday = weekdayName(cal.todayDate, cal);
+    todayLine.textContent = s ? `${weekday ? `${weekday}, ` : ''}${s}` : '—';
   }
 
   // ---------- live preview ----------
@@ -442,24 +557,31 @@ export function render(container) {
     refreshWarn();
     fillSlotOptions();
     refreshTodayLine();
+    refreshWeek();
     refreshPreview();
   }
 
+  const view = monthView({ changed: todayMoved });
   refreshMonths();
   refreshInter();
   refreshAges();
   refreshWarn();
   fillSlotOptions();
   refreshTodayLine();
+  refreshWeek();
   refreshPreview();
 
   // ---------- page ----------
 
-  container.append(el('div', { class: 'page' },
+  const started = calMonths(cal).length > 0;
+  const page = el('div', { class: 'page' },
     el('h1', {}, 'Calendar'),
     el('p', { class: 'muted small', style: 'margin:-8px 0 16px' },
-      'How a year works in this world. Dates on individual entries are set on the entry itself — see the ',
-      el('a', { href: '#/timeline' }, 'Timeline'), '.'),
+      'What happened when, and what is still to come. The ', el('a', { href: '#/timeline' }, 'Timeline'), ' lists the same dates in order.'),
+    view.element,
+    started ? null : el('div', { class: 'card' }, el('h3', {}, 'Start with a ready-made calendar'), readyMade(),
+      el('p', { class: 'muted small', style: 'margin:10px 0 0' }, 'You can rename and change everything in it afterwards, or build your own below.')),
+    el('h2', {}, 'How a year works'),
 
     el('div', { class: 'card' },
       el('h3', {}, 'Months'),
@@ -469,7 +591,8 @@ export function render(container) {
       monthsWrap,
       el('div', { class: 'cal-add' },
         el('button', { onclick: addMonth }, '+ Add month')),
-      monthWarn),
+      monthWarn,
+      started ? el('details', { class: 'cal-ready' }, el('summary', {}, 'Use a ready-made calendar instead'), readyMade()) : null),
 
     el('div', { class: 'card' },
       el('h3', {}, 'Special days'),
@@ -486,6 +609,14 @@ export function render(container) {
         el('strong', {}, 'entry'), ', not a calendar setting — make one (an Event works well), give it a date and tick ',
         el('strong', {}, '“Repeats every year”'), '. It then has its own page, its own secrets and its own backlinks, and shows up on the ',
         el('a', { href: '#/timeline' }, 'Timeline'), ' under “Every year”.')),
+
+    el('div', { class: 'card' },
+      el('h3', {}, 'Week, leap days and moons'),
+      el('div', { class: 'small muted', style: 'margin-bottom:10px' },
+        'All optional. A week names the columns of the month above. ',
+        helpTip('Special days belong to no week: the week goes on after them. A moon counts every day. None of this changes a date or the order of the Timeline.')),
+      el('div', { class: 'cal-row' }, el('span', { class: 'cal-unit' }, 'Days of the week'), weekInput),
+      weekWrap),
 
     el('div', { class: 'card' },
       el('h3', {}, 'Ages'),
@@ -509,5 +640,6 @@ export function render(container) {
         el('span', { class: 'muted small' }, 'Reads as:'), todayLine, el('span', { class: 'spacer' }), useBtn),
       el('div', { class: 'small muted', style: 'margin:14px 0 4px' },
         'Printed on the Timeline (free text — write it however you like):'),
-      todayText)));
+      todayText));
+  container.append(page);
 }

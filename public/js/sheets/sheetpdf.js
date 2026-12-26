@@ -1,6 +1,7 @@
 // Original, ink-friendly system layouts. All user text passes through the
 // caller's PDF sanitizer; every continuation repeats its secrecy banner.
-import { ABILITIES, ABILITY_NAMES, SKILLS, mod, fmtMod, profBonus, passivePerception, skillBonus, attackBonus } from './dndrules.js';
+import { ABILITIES, ABILITY_NAMES, SKILLS, mod, fmtMod, profBonus, passivePerception, skillBonus, attackBonus, usesText } from './dndrules.js';
+import { BACKSTORY, backstoryText } from './cocrules.js';
 
 export function writeSystemSheet(doc, system, data, { name, gm = false, secret = false, safe, firstPage = false, footer = true }) {
   const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
@@ -163,7 +164,7 @@ export function writeSystemSheet(doc, system, data, { name, gm = false, secret =
       details('Spell reference', allSpells.map(s => ({ title: s.name, text: [s.sheetSource, [s.castingTime, s.range, s.components, s.duration, s.concentration ? 'Concentration' : '', s.ritual ? 'Ritual' : ''].filter(Boolean).join(' · '), s.text, s.higherLevel].filter(Boolean).join('\n\n') })));
     }
   } else if (system === 'vtm5') {
-    page([d.clan || 'Clanless', `Generation ${d.generation || 13}`, d.predatorType, d.sire && `Sire: ${d.sire}`].filter(Boolean).join(' · '));
+    page((d.mortal ? ['Mortal', d.concept] : [d.clan || 'Clanless', `Generation ${d.generation || 13}`, d.predatorType, d.sire && `Sire: ${d.sire}`]).filter(Boolean).join(' · '));
     const attrs = [['Physical', ['strength', 'dexterity', 'stamina']], ['Social', ['charisma', 'manipulation', 'composure']], ['Mental', ['intelligence', 'wits', 'resolve']]];
     const skills = [['Athletics', 'Brawl', 'Craft', 'Drive', 'Firearms', 'Larceny', 'Melee', 'Stealth', 'Survival'], ['Animal Ken', 'Etiquette', 'Insight', 'Intimidation', 'Leadership', 'Performance', 'Persuasion', 'Streetwise', 'Subterfuge'], ['Academics', 'Awareness', 'Finance', 'Investigation', 'Medicine', 'Occult', 'Politics', 'Science', 'Technology']];
     const col = (CW - 2 * gap) / 3;
@@ -178,8 +179,8 @@ export function writeSystemSheet(doc, system, data, { name, gm = false, secret =
     box('Willpower', `Maximum ${wp}\nSuperficial ${d.willpower?.superficial || 0} · Aggravated ${d.willpower?.aggravated || 0}`, M + col + gap, 490, col, 90, 9);
     damageTrack(M + 8, 564, health, d.health); damageTrack(M + col + gap + 8, 564, wp, d.willpower);
     frame('Hunger / Humanity', M + (col + gap) * 2, 490, col, 90);
-    text('Hunger', M + (col + gap) * 2 + 8, 525, 8); dots(W - M - 49, 525, d.hunger || 0);
-    text(`Humanity ${d.humanity ?? 7} · Potency ${d.bloodPotency ?? 1}`, M + (col + gap) * 2 + 8, 552, 8);
+    if (!d.mortal) { text('Hunger', M + (col + gap) * 2 + 8, 525, 8); dots(W - M - 49, 525, d.hunger || 0); }
+    text(`Humanity ${d.humanity ?? 7}${d.mortal ? '' : ` · Potency ${d.bloodPotency ?? 1}`}`, M + (col + gap) * 2 + 8, 552, 8);
     box('Disciplines', (d.disciplines || []).map(x => `${x.name} ${x.rating}`).join('\n'), M, 592, col, 150, 9);
     box('Ambition & desire', [d.ambition, d.desire].filter(Boolean).join('\n\n'), M + col + gap, 592, col * 2 + gap, 150, 10);
     details('Disciplines, advantages & convictions', [
@@ -215,10 +216,11 @@ export function writeSystemSheet(doc, system, data, { name, gm = false, secret =
       y += height;
     }
     details('Skills, weapons & investigator background', [
-      { title: 'Weapons', text: (d.weapons || []).map(w => `${w.name} · ${w.skill}% · ${w.damage} · ${w.range || ''}${w.ammo ? ` · Ammo ${w.ammo}` : ''}${w.malf ? ` · Malfunction ${w.malf}` : ''}`).join('\n') },
+      { title: 'Investigator', text: [['Player', d.player], ['Sex', d.sex], ['Residence', d.residence], ['Birthplace', d.birthplace], ['Own language', d.ownLanguage]].filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join('\n') },
+      { title: 'Weapons', text: (d.weapons || []).map(w => `${w.name} · ${w.skill}% · ${w.damage} · ${w.range || ''}${w.attacks ? ` · Attacks ${w.attacks}` : ''}${w.ammo ? ` · Ammo ${w.ammo}` : ''}${w.malf ? ` · Malfunction ${w.malf}` : ''}`).join('\n') },
       { title: 'Gear', text: (d.gear || []).map(g => g.name || g).join('\n') },
-      { title: 'Cash & assets', text: [d.cash, d.spendingLevel].filter(Boolean).join('\n') },
-      ...Object.entries(d.backstory || {}).map(([title, text]) => ({ title: title.replace(/([A-Z])/g, ' $1'), text })), { title: 'Notes', text: d.notes },
+      { title: 'Cash & assets', text: [['Cash', d.cash], ['Spending level', d.spendingLevel], ['Assets', d.assets]].filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join('\n') },
+      ...BACKSTORY.map(([key, title]) => ({ title, text: backstoryText(d, key) })), { title: 'Fellow investigators', text: (d.fellows || []).join('\n') }, { title: 'Notes', text: d.notes },
     ]);
   }
   if (continuations.length) details('Continued details', [...continuations]);
@@ -236,7 +238,7 @@ function uniqueSpells(d) {
   for (const s of d.innateSpells || []) {
     const old = found.get(s.name), detail = d.spellDetails?.find(x => x.name === s.name) || {};
     const casting = s.ability ? `${s.ability.toUpperCase()} · DC ${8 + profBonus(d.klass?.level) + mod(d.abilities?.[s.ability])} · attack ${fmtMod(profBonus(d.klass?.level) + mod(d.abilities?.[s.ability]))}` : '';
-    found.set(s.name, { ...detail, ...s, sheetSource: [old?.sheetSource, `${s.source || 'Innate spell'} · ${casting}${s.uses ? ` · ${s.uses}/Long Rest` : ''}`].filter(Boolean).join(' · ') });
+    found.set(s.name, { ...detail, ...s, sheetSource: [old?.sheetSource, `${s.source || 'Innate spell'} · ${casting}${s.uses ? ` · ${usesText(s.uses)}` : ''}`].filter(Boolean).join(' · ') });
   }
   return [...found.values()].sort((a, b) => (a.level ?? 99) - (b.level ?? 99) || a.name.localeCompare(b.name));
 }

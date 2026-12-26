@@ -10,7 +10,8 @@ import { settlementSites } from '../maps/crossscale.js';
 import { travelGraph, planJourney, journeyTime, DEFAULT_PACES } from '../maps/journey.js';
 import { advanceDate, formatDate } from '../calendar.js';
 import { sessionEntries, defaultSessionId } from '../reveal.js';
-import { rollRandomTable, tableRows } from '../randomtable.js';
+import { mdToPlain } from '../markdown.js';
+import { rollTable, tableFinder, tableRows } from '../randomtable.js';
 
 const fmt = (n) => Number(n.toPrecision(3)).toLocaleString();
 
@@ -45,7 +46,8 @@ export function journeyPanel(ctx) {
 
   function rollDays(days) {
     const pick = tables().find((t) => t.ref === tableRef);
-    rolls = pick ? Array.from({ length: Math.min(days, 60) }, (_, i) => ({ day: i + 1, text: rollRandomTable(pick.table)?.text || '—' })) : null;
+    const find = tableFinder(state.entities.values(), { first: state.entities.get(tableRef.split('/')[0]) });
+    rolls = pick ? Array.from({ length: Math.min(days, 60) }, (_, i) => ({ day: i + 1, text: mdToPlain(rollTable(pick.table, { find })?.text || '—') })) : null;
     refresh();
   }
 

@@ -11,6 +11,8 @@ import { siteKey, customKey } from './crossscale.js';
 import { buildGeography, drainage, terrainRoads } from './geography.js';
 import { drawMapLabels } from './cartography.js';
 import { renderGeographicMap } from './atlasart.js';
+import { isCountry, countryModel, countryRoads, countryRails } from './countryside.js';
+import { renderCountry } from './regionart.js';
 
 export const REGION_W = 960, REGION_H = 600;
 const GW = 240; // simulation grid (rendered at 4x)
@@ -58,7 +60,10 @@ export function buildRegionModel(map) {
         moisture[i] = sampleCarve(carved.mgrid, carved.w, carved.h, u, v);
       }
     }
-  } else {
+  }
+  const territory = detailedCarve && carved.territory ? territoryCells(carved) : null;
+  if (isCountry(map)) return countryRegion(map, p, { height, moisture, water: wl, carved, hydrology: inheritedHydrology, territory });
+  if (!carved) {
     const hf = makeFbm(map.seed, 5);
     const mf = makeFbm(map.seed + ':moisture', 4);
     for (let y = 0; y < GH; y++) {
@@ -91,10 +96,7 @@ export function buildRegionModel(map) {
   };
   if (map.params?.generation === '1.8') {
     model.generation = '1.8';
-    if (detailedCarve && carved.territory) {
-      model.territory = new Uint8Array(GW*GH);
-      for(let y=0;y<GH;y++)for(let x=0;x<GW;x++) model.territory[y*GW+x] = carved.territory[Math.round(y/(GH-1)*(carved.h-1))*carved.w+Math.round(x/(GW-1)*(carved.w-1))];
-    }
+    if (territory) model.territory = territory;
     if (!inheritedHydrology.present) Object.assign(model, drainage(model, 10));
     else {
       model.rivers = inheritedHydrology.rivers;
@@ -115,6 +117,31 @@ export function buildRegionModel(map) {
   attachRegionKeys(model);
   applyRegionEdits(model, map);
   if (model.generation === '1.8') Object.assign(model, terrainRoads(model, model.settlements));
+  return model;
+}
+
+/** Which cells belong to the nation this region was opened from. */
+function territoryCells(carved) {
+  const out = new Uint8Array(GW*GH);
+  for(let y=0;y<GH;y++)for(let x=0;x<GW;x++) out[y*GW+x] = carved.territory[Math.round(y/(GH-1)*(carved.h-1))*carved.w+Math.round(x/(GW-1)*(carved.w-1))];
+  return out;
+}
+
+/** The rich countryside (countryside.js), with the GM's own towns, names and
+ *  moves on top. Roads and rails come last, so they follow the towns. */
+function countryRegion(map, p, { height, moisture, water, carved, hydrology, territory }) {
+  // how many of these cells one cell of the world map covers
+  const zoom = carved ? GW / Math.max(1, (Number(map.carve.wx1) - Number(map.carve.wx0)) || carved.w) : 1;
+  const model = countryModel(map, p, { gw: GW, gh: GH, water, climate: resolveRegionTerrainKey(map), carved: carved ? { height, moisture, hydrology, zoom } : null });
+  if (territory) model.territory = territory;
+  attachRegionKeys(model);
+  model.features.forEach((f, i) => { f.key = siteKey('feature', i, f.name); });
+  applyRegionEdits(model, map);
+  const edits = map.siteEdits || {};
+  model.features = model.features.filter((f) => !edits[f.key]?.hidden);
+  for (const f of model.features) if (edits[f.key]?.name) f.name = String(edits[f.key].name);
+  Object.assign(model, countryRoads(model, model.settlements));
+  model.rails = p.era === 'modern' ? countryRails(model, model.settlements, model.roads) : [];
   return model;
 }
 
@@ -224,6 +251,10 @@ function applyRegionEdits(model, map) {
 
   for (const s of custom) {
     if (s.kind === 'region') continue; // regions never nest inside a region map
+    if (s.kind === 'landmark') {
+      model.landmarks.push({ x: s.x * REGION_W, y: s.y * REGION_H, kind: String(s.what || 'ruin'), name: String(s.name || 'Landmark'), key: customKey(s), custom: true });
+      continue;
+    }
     model.settlements.push({
       x: s.x * REGION_W,
       y: s.y * REGION_H,
@@ -687,6 +718,7 @@ function drawHexes(ctx, pal) {
 
 export function renderRegionBase(map, model, scale = 1) {
   model = model || buildRegionModel(map);
+  if (model.land === 'rich') return renderCountry(map, model, scale);
   if (model.generation === '1.8') return renderGeographicMap({ ...map, params: { ...map.params, terrain: resolveRegionTerrainKey(map) } }, model, scale, true);
   const { height, moisture, water, gw, gh } = model;
   const p = { ...defaultRegionParams(), ...(map.params || {}) };

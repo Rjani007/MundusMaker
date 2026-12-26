@@ -7,7 +7,8 @@
 import { state } from '../state.js';
 import { projectPlayerWorld } from '../projection.js';
 import { buildWikiSite } from './site.js';
-import { renderMap } from '../maps/mapcore.js';
+import { MAP_KINDS, renderMap } from '../maps/mapcore.js';
+import { mapReady } from '../maps/pictures.js';
 import { SHEET_SYSTEMS } from '../sheets/sheetcore.js';
 import { completeSkills } from '../sheets/cocskills.js';
 import { prepareHandouts, drawHandoutPage, zipFilesCompressed } from '../handouts/output.js';
@@ -105,9 +106,11 @@ export async function buildPlayerWiki({ typeKeys, include = {}, roomNumbers = fa
     } else if (spec.kind === 'map') {
       const entity = byId.get(spec.ref);
       try {
-        const canvas = document.createElement('canvas');
+        const canvas = document.createElement('canvas'), photo = !!MAP_KINDS[entity.map.kind]?.pictures;
+        await mapReady(entity.map);
         renderMap(canvas, entity.map, { gm: false, numbered: spec.numbered, level: spec.level, roomNumbers, hiddenLinkIds: spec.hiddenLinkIds });
-        produced = [{ bytes: await canvasBytes(canvas, 'image/png'), ext: 'png', width: canvas.width, height: canvas.height }];
+        // a photograph or painting is many times smaller as a JPEG
+        produced = [{ bytes: await (photo ? canvasBytes(canvas, 'image/jpeg', 0.9) : canvasBytes(canvas, 'image/png')), ext: photo ? 'jpg' : 'png', width: canvas.width, height: canvas.height }];
         canvas.width = canvas.height = 1;
       } catch (err) { console.error('wiki map render failed', err); }
     } else if (spec.kind === 'handout') {
