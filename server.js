@@ -983,14 +983,15 @@ const PACK_KEEP = {
     'vulnerable', 'resist', 'immune', 'conditionImmune',
     'trait', 'action', 'bonus', 'reaction', 'legendary', 'spellcasting', 'source'],
   spell: ['name', 'level', 'school', 'time', 'range', 'components', 'duration',
-    'entries', 'entriesHigherLevel', 'meta', 'classes', 'source', 'reprintedAs'],
+    'entries', 'entriesHigherLevel', 'meta', 'classes', 'source', 'reprintedAs', 'srd', 'srd52'],
   item: ['name', 'type', 'rarity', 'value', 'weight', 'reqAttune', 'wondrous',
     'entries', 'dmg1', 'dmg2', 'dmgType', 'property', 'ac', 'source', 'mastery', 'weaponCategory',
-    'range', 'strength', 'stealth', 'bonusWeapon', 'bonusAc', 'edition', 'reprintedAs'],
+    'range', 'strength', 'stealth', 'bonusWeapon', 'bonusAc', 'edition', 'reprintedAs', 'srd', 'srd52'],
   // What the character creator reads (sheets/dndpacks.js): names, numbers and
   // lists beside each row's own text. `edition` and `reprintedAs` say which
-  // rules a row is for and what replaced it. Packs from before a field was kept
-  // (PACK_FORMAT) need downloading again.
+  // rules a row is for and what replaced it, `srd` and `srd52` what the free
+  // rules call it. Packs from before a field was kept (PACK_FORMAT) need
+  // downloading again.
   class: ['name', 'source', 'edition', 'reprintedAs', 'hd', 'classFeatures', 'subclasses', 'spellcastingAbility',
     'proficiency', 'startingProficiencies', 'startingEquipment', 'casterProgression',
     'cantripProgression', 'primaryAbility', 'preparedSpells', 'preparedSpellsProgression', 'spellsKnownProgression', 'classTableGroups',

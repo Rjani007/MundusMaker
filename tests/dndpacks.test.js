@@ -52,6 +52,31 @@ test('what a newer book printed again under another name waits until it is asked
   assert.deepEqual(offered(choices.whoOnSheet(sheet, wizard, lib)), ['New Spark', 'Old Spark']);
 });
 
+test('what a book has under a name of its own is not offered beside the free rules’ one', async () => {
+  const lib = await libraryOf({ spell: [spell('Old Mab’s Tiny Hut', 3, ['Wizard'], { srd52: 'Tiny Hut' })], item: [{ name: 'Old Mab’s Handy Haversack', source: 'HB', rarity: 'rare', wondrous: true, srd52: 'Handy Haversack', entries: ['A bag.'] }],
+    subclass: [{ name: 'Order of the Hut', shortName: 'Hut', source: 'HB', edition: 'one', className: 'Cleric', classSource: 'XPHB', additionalSpells: [{ prepared: { 5: ['old mab’s tiny hut|hb'] } }] }], subclassFeature: [subFeature('Cleric', 'Hut', 3, 'Order of the Hut', 'Keepers of the hut.')] });
+  const huts = (draft) => names(rules.classSpells(lib, named(lib.classes, 'Wizard'), 5, draft)).filter((n) => /Tiny Hut/.test(n)).sort();
+  assert.deepEqual(huts({}), ['Tiny Hut']); assert.deepEqual(huts({ replaced: ['Old Mab’s Tiny Hut'] }), ['Old Mab’s Tiny Hut', 'Tiny Hut'], 'a sheet that has it keeps it');
+  assert.equal(named(lib.spells, 'Tiny Hut').aka, 'Old Mab’s Tiny Hut', 'it can be found by both');
+  assert.deepEqual(names(lib.equipment.filter((e) => /Haversack/.test(e.name) && rules.isAvailable(e, {}))), ['Handy Haversack']);
+  assert.ok(made(lib, 'Cleric', 5, { subclassPick: 'Order of the Hut' }).sheet.spellcasting.alwaysPrepared.includes('Tiny Hut'), 'a list from the book gives the one that counts');
+  assert.ok(!('aka' in named((await dndLibrary()).spells, 'Tiny Hut')), 'and only with that book');
+});
+
+test('how often a spell is free is read from the trait when the list leaves it out', async () => {
+  const trait = (name, text) => ({ name, entries: [text] }), kin = (name, lists, ...entries) => ({ name, source: 'HB', edition: 'one', size: ['M'], speed: 30, entries, additionalSpells: [{ ability: 'wis', ...lists }] });
+  const lib = await libraryOf({ race: [
+    kin('Lampkin', { innate: { 1: ['faerie fire'], 3: { daily: { 1: ['darkness'] } } }, known: { 1: ['light#c', 'shield'] } }, trait('Lamp Magic', 'You can cast {@spell Faerie Fire} with this trait. Once you cast it, you can’t do so again until you finish a long rest.'), trait('Lamp Oil', 'You know {@spell Light} and can cast {@spell Shield} once, and you regain the ability to do so when you finish a short or long rest.')),
+    kin('Snakekin', { innate: { 1: ['animal friendship', 'jump'] } }, trait('Snake Magic', 'You can cast {@spell Animal Friendship} an unlimited number of times with this trait. You can’t cast anything else again until you finish a long rest.'), trait('Leap', 'You can cast {@spell Jump}.'))],
+  subclass: [{ name: 'Order of the Hex', shortName: 'Hex', source: 'HB', edition: 'one', className: 'Cleric', classSource: 'XPHB', additionalSpells: [{ innate: { 3: ['hex', 'bane'] } }] }],
+  subclassFeature: [subFeature('Cleric', 'Hex', 3, 'Order of the Hex', 'You always have the {@spell Hex} spell prepared.'), subFeature('Cleric', 'Hex', 3, 'Curses', 'You can cast {@spell Bane} without expending a spell slot.')] });
+  const free = (species) => Object.fromEntries(made(lib, 'Fighter', 3, { species: named(lib.species, species) }).sheet.innateSpells.map((s) => [s.name, rules.usesText(s.uses)]));
+  assert.deepEqual(free('Lampkin'), { 'Faerie Fire': '1/Long Rest', Darkness: '1/Long Rest', Light: '', Shield: '1/Short or Long Rest' });
+  assert.deepEqual(free('Snakekin'), { 'Animal Friendship': 'at will', Jump: 'at will' });
+  const { sheet } = made(lib, 'Cleric', 3, { subclassPick: 'Order of the Hex' });
+  assert.ok(sheet.spellcasting.alwaysPrepared.includes('Hex')); assert.deepEqual(sheet.innateSpells.filter((s) => /Hex|Bane/.test(s.name)).map((s) => [s.name, s.uses]), [['Bane', 'at will']]);
+});
+
 test('backgrounds bring their gear, money, tools and feat', async () => {
   const gear = (text) => [{ type: 'list', items: [{ type: 'item', name: 'Equipment:', entry: text }] }];
   const lib = await libraryOf({
@@ -108,7 +133,9 @@ test('species bring skills, tools and spells, and ask what they are cast with', 
 
 test('a feat checks what it needs, and gives training, spells and a save', async () => {
   const lib = await libraryOf({ feat: [
-    feat('Ember Heart', { prerequisite: [{ level: 4, ability: [{ con: 13 }] }], ability: [{ choose: { from: ['int', 'wis', 'cha'], amount: 1 } }], additionalSpells: [{ ability: 'inherit', known: { _: ['light#c'] }, innate: { _: { daily: { 1: ['burning hands'] } } } }] }),
+    feat('Ember Heart', { prerequisite: [{ level: 4, ability: [{ con: 13 }] }], ability: [{ choose: { from: ['int', 'wis', 'cha'], amount: 1 } }], additionalSpells: [{ ability: 'inherit', known: { _: ['light#c'] }, innate: { _: { daily: { 1: ['burning hands'] } } } }],
+      entries: ['You learn two spells. Their spellcasting ability is the ability increased by this feat.'] }),
+    feat('Ember Eye', { ability: [{ choose: { from: ['int', 'wis', 'cha'], amount: 1 } }], additionalSpells: [{ ability: { choose: ['int', 'wis', 'cha'] }, known: { _: ['light#c'] } }], entries: ['Intelligence, Wisdom, or Charisma is your spellcasting ability for this spell.'] }),
     feat('Ember Lord', { prerequisite: [{ level: 4, feat: ['ember heart|hb'] }] }),
     feat('Orc Song', { prerequisite: [{ race: [{ name: 'orc' }] }] }), feat('Elf Song', { prerequisite: [{ race: [{ name: 'elf' }] }] }),
     feat('Spell Smith', { prerequisite: [{ spellcasting2020: true }] }), feat('Shield Wall', { prerequisite: [{ proficiency: [{ armor: 'medium' }] }] }),
@@ -126,8 +153,24 @@ test('a feat checks what it needs, and gives training, spells and a save', async
   const take = (name, featAbilities, more = {}) => made(lib, 'Rogue', 4, { improvements: { 4: { improvement: 'feat', feat: name, featAbilities } }, ...more }), high = { abilityMethod: 'manual', abilities: { str: 14, dex: 14, con: 14, int: 10, wis: 10, cha: 10 } };
   const ember = take('Ember Heart', { cha: 1 }, high);
   assert.deepEqual(ember.sheet.innateSpells.filter((s) => s.source === 'Ember Heart').map((s) => [s.name, s.ability, s.uses]), [['Light', 'cha', undefined], ['Burning Hands', 'cha', 1]], 'cast with the ability it raised');
+  const ability = (who) => choices.asksFor(who, lib).find((a) => a.key === 'level 4 ability'), onSheet = choices.whoOnSheet(ember.sheet, named(lib.classes, 'Rogue'), lib);
+  assert.ok(!ability(choices.whoIs(ember.draft)) && !ability(onSheet), 'which leaves nothing to ask'); assert.equal(choices.effectsOf(onSheet, lib).innate.find((s) => s.name === 'Light').ability, 'cha');
+  assert.equal(ability(choices.whoIs(take('Ember Eye', { cha: 1 }, high).draft)).options.length, 3, 'a feat that lets you choose still asks');
   const soldier = take('Old Soldier', {}, high).sheet;
   assert.ok(soldier.proficiencies.armor.includes('heavy')); assert.equal(soldier.saves.length, 3); assert.equal(soldier.skills.filter((s) => s.prof === 'expert').length, 3, 'two from the Rogue, one from the feat');
+});
+
+test('a tool somebody has already is not one to choose again', async () => {
+  const smith = { source: 'HB', edition: 'one', skillProficiencies: [{ history: true, survival: true }], entries: [] };
+  const lib = await libraryOf({
+    feat: [feat('Handy', { category: 'O', toolProficiencies: [{ anyArtisansTool: 3 }] })], race: [{ name: 'Emberkin', source: 'HB', size: ['M'], speed: 30, toolProficiencies: [{ "smith's tools": true, "weaver's tools": true }], entries: [] }],
+    background: [{ name: 'Smith', ...smith, feats: [{ 'handy|hb': true }], toolProficiencies: [{ "smith's tools": true }] }, { name: 'Trader', ...smith, feats: [{ 'handy|hb': true }], toolProficiencies: [{ choose: { from: ["smith's tools", "weaver's tools"], count: 1 } }] }],
+  }), off = (ask) => names(ask.options.filter((o) => o.off)).sort();
+  const own = made(lib, 'Fighter', 1, { background: named(lib.backgrounds, 'Smith') });
+  assert.deepEqual(off(askOf(lib, own.draft, 'origin tools')), ["Smith's Tools"]); assert.equal(new Set(own.sheet.proficiencies.tools).size, 4);
+  // With both of its tools taken, any other will do.
+  const both = made(lib, 'Fighter', 1, { background: named(lib.backgrounds, 'Trader'), species: named(lib.species, 'Emberkin') });
+  assert.deepEqual(off(askOf(lib, both.draft, 'background tool')), ["Smith's Tools", "Weaver's Tools"]); assert.equal(new Set(both.sheet.proficiencies.tools).size, 2 + 1 + 3);
 });
 
 test('a feat is still worth taking when its ability is at 20 already', async () => {
@@ -179,6 +222,8 @@ test('a subclass from a pack levels up to the same sheet as building it', async 
   const fencer = levelsLikeBuilding(kit, start('Fighter'), 20, seeded(5), 'Rune Fencer'), cast = fencer.spellcasting;
   assert.equal(cast.ability, 'int'); assert.equal(cast.cantrips.length, 3); assert.equal(cast.prepared.length, 13); assert.deepEqual(Object.values(cast.slots).map((s) => s.max), [4, 3, 3, 1]);
   assert.ok(cast.prepared.every((n) => named(lib.spells, n).classes.includes('Wizard')));
+  const fighter = named(lib.classes, 'Fighter'), best = (klass) => rules.abilityOrder(klass).slice(0, 4);
+  assert.deepEqual(best(fighter), ['str', 'con', 'dex', 'wis']); assert.deepEqual(best(rules.casterOf(fighter, named(fighter.subclasses, 'Rune Fencer'))), ['str', 'con', 'int', 'dex'], 'scores that suit its spells too');
 });
 
 test('a casting subclass without its spell table still makes a sheet, with its spells left to the text', async () => {
@@ -207,4 +252,8 @@ test('a pack from an older download says to download it again', async () => {
   const warned = async (meta) => (await dndLibrary([{ name: 'Shelf', data: {}, meta }])).warnings.join(' ');
   assert.match(await warned({ download: { provider: '5etools' } }), /Shelf came from an older download/);
   assert.equal(await warned({ download: { provider: '5etools' }, format: 2 }), ''); assert.equal(await warned({}), '', 'a file from somebody’s own copy can’t be downloaded again');
+  const { oldDownloads } = await load('sheets/dndpacks.js'), was = (sources, kinds = ['spell']) => ({ name: 'Was', kinds, download: { sources } }), now = (sources, kinds = ['spell', 'feat']) => ({ name: 'Now', format: 2, kinds, download: { sources } });
+  const old = (...metas) => names(oldDownloads(metas));
+  assert.deepEqual(old(was([]), now([])), [], 'until a newer download has all of it'); assert.deepEqual(old(was(['xphb']), now(['HB', 'XPHB'])), []); assert.deepEqual(old(was(['HB']), now([])), []);
+  assert.deepEqual(old(was([]), now(['HB'])), ['Was'], 'one book is not every book'); assert.deepEqual(old(was([], ['spell', 'monster']), now([])), ['Was'], 'nor are spells creatures');
 });

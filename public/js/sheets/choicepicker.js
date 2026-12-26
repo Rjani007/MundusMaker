@@ -46,7 +46,7 @@ export function choicePicker({ items, selected, onPick, describe = () => '', det
 
 const LOOKS = { cards: 'ask-options', checks: 'creator-checks', list: 'spell-choices' };
 const spellLevel = (n) => (Number(n) ? `Level ${n}` : 'Cantrips');
-const spellLine = (s) => [s.level ? `Level ${s.level}` : 'Cantrip', s.school, s.concentration && 'concentration', s.ritual && 'ritual'].filter(Boolean).join(' · ');
+const spellLine = (s) => [s.level ? `Level ${s.level}` : 'Cantrip', s.school, s.concentration && 'concentration', s.ritual && 'ritual', s.aka && `also called ${s.aka}`].filter(Boolean).join(' · ');
 const spellAbout = (s) => [el('p', { class: 'small' }, [s.castingTime, s.range, s.components, s.duration].filter(Boolean).join(' · ')),
   !s.classes?.length && s._pack ? el('p', { class: 'notice small' }, 'This pack has no class list for this spell. Check with your GM that you can take it.') : '', el('div', { class: 'choice-prose small' }, s.text || 'No description in this source.')];
 let lists = 0;
@@ -93,7 +93,7 @@ export function pickList({ look = 'list', spells = false, browse = {}, onChange 
   function draw() {
     const q = search.value.trim().toLowerCase();
     const fits = (i) => look !== 'list' || ((!source.node.value || sourceLabel(i) === source.node.value) && (!level.node.value || String(i.level) === level.node.value) && (!only.checked || now.picks.includes(i.name))
-      && `${i.name} ${i.school || ''} ${i.note || ''} ${sourceLabel(i)}`.toLowerCase().includes(q));
+      && `${i.name} ${i.aka || ''} ${i.school || ''} ${i.note || ''} ${sourceLabel(i)}`.toLowerCase().includes(q));
     const shown = now.items.filter(fits).map((i) => rows.get(i.name).node), nodes = shown.length ? shown : [none];
     if (nodes.length !== list.children.length || nodes.some((n, i) => list.children[i] !== n)) {
       const held = list.contains(document.activeElement) ? document.activeElement : null, top = list.scrollTop;

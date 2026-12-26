@@ -95,11 +95,12 @@ export function finalAbilities(draft) {
   return out;
 }
 
-export function recommendedAbilities(klass) {
-  const primary = klass?.primaryAbility?.length ? klass.primaryAbility : [klass?.spellcasting?.ability || 'str'];
-  const order = unique([...primary, 'con', 'dex', 'wis', ...ABILITIES]).filter(a => ABILITIES.includes(a));
-  return Object.fromEntries(order.map((a, i) => [a, STANDARD_ARRAY[i]]));
+/** A class's abilities, the ones it needs most first. What only its subclass casts with comes after Constitution. */
+export function abilityOrder(klass) {
+  const casts = klass?.spellcasting?.ability, primary = klass?.primaryAbility?.length ? klass.primaryAbility : [casts];
+  return unique([...primary, 'con', casts, 'dex', 'wis', ...ABILITIES]).filter(a => ABILITIES.includes(a));
 }
+export const recommendedAbilities = klass => Object.fromEntries(abilityOrder(klass).map((a, i) => [a, STANDARD_ARRAY[i]]));
 
 export function validateAbilities(draft) {
   const vals = ABILITIES.map(a => draft.abilities?.[a]);

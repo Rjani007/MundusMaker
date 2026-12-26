@@ -54,6 +54,12 @@ test('the bundled D&D files keep to the free SRD: nothing only the printed books
   }
 });
 
+test('every bundled spell is on the list of a class that can take it', () => {
+  // The class lists call Tiny Hut by the name the book has for it.
+  assert.deepEqual(library.spells.filter(s => !s.classes?.length).map(s => s.name), []);
+  assert.deepEqual(library.spells.find(s => s.name === 'Tiny Hut').classes, ['Bard', 'Wizard']);
+});
+
 test('SRD equipment: only the Shield is a shield, and armor carries its weight class', async () => {
   const r = await rules, find = n => library.equipment.find(e => e.name === n);
   assert.deepEqual(library.equipment.filter(e => !e.rarity && /shield/i.test(e.category)).map(e => e.name), ['Shield']);

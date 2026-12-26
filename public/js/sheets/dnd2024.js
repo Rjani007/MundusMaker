@@ -4,7 +4,7 @@
 import { levelUpPanel, choicesPanel } from './dndlevelup.js';
 import { el, esc } from '../util.js';
 import { api } from '../api.js';
-import { addPacks } from './dndpacks.js';
+import { addPacks, oldDownloads } from './dndpacks.js';
 import { linkDice } from '../render.js';
 import {
   boxesHtml, rollBtn, kvHtml, sectionHtml,
@@ -79,7 +79,7 @@ export async function loadCreatorData() {
   } catch { merged.warnings.push('The local Library could not be read. Bundled SRD choices are still available.'); }
 
   addPacks(merged, packs.map(({ meta, pack }) => ({ name: meta.name || 'Imported pack', data: pack })));
-  const old = packs.filter(({ meta }) => meta.download && !(meta.format >= 2)).map(({ meta }) => meta.name);
+  const old = [...new Set(oldDownloads(packs.map(({ meta }) => meta)).map((meta) => meta.name))];
   if (old.length) merged.warnings.push(`${old.join(' and ')} came from an older download. Download ${old.length > 1 ? 'them' : 'it'} again in the Library to get starting gear, spell lists and subclass spells right.`);
   creatorCache = merged;
   return merged;

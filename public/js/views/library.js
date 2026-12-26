@@ -7,6 +7,7 @@ import { state, types, newEntity, saveEntity, findByName } from '../state.js';
 import { monsterToStat, creatureType, spellToEntity, itemToEntity, itemFacts } from '../importers.js';
 import { crFromStat } from '../encounter.js';
 import { invalidateCreatorData } from '../sheets/dnd2024.js';
+import { oldDownloads } from '../sheets/dndpacks.js';
 import { api } from '../api.js';
 import { COMPENDIUM, searchCompendium, rowSummary, invalidateCompendium } from '../compendium.js';
 import { makeLibraryCards } from './cardpicker.js';
@@ -151,11 +152,12 @@ export function render(container) {
     if (!packs.length) {
       packsWrap.append(el('p', { class: 'muted small' }, 'No packs imported yet — the bundled SRD content is always available below.'));
     }
+    const old = oldDownloads(packs);
     for (const p of packs) {
       packsWrap.append(el('div', { class: 'row small', style: 'margin-top:4px' },
         el('strong', {}, p.name),
         el('span', { class: 'muted' }, contents(p)),
-        p.download && !(p.format >= 2) ? el('span', { class: 'muted' }, 'Made by an older version: download it again to use all of it in the character creator.') : null,
+        p.download && !(p.format >= 2) ? el('span', { class: 'muted' }, old.includes(p) ? 'Made by an older version: download it again to use all of it in the character creator.' : 'A newer download has all of this, so you can remove this one.') : null,
         el('span', { class: 'spacer' }),
         el('button', {
           class: 'ghost danger small',

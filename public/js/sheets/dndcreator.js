@@ -7,9 +7,9 @@ import { MANNERS, WANTS, HIDES } from '../ideatables.js';
 import { choicePicker, askList, pickList, improvementPicker } from './choicepicker.js';
 import { field, input, area, radios, stepper, plural } from './creatorui.js';
 import { familiarHtml } from './familiar.js';
-import { ABILITIES, ABILITY_NAMES, STANDARD_ARRAY, POINT_BUY_COST, mod, fmtMod, unique, sourceLabel, isAvailable, finalAbilities, recommendedAbilities,
+import { ABILITIES, ABILITY_NAMES, STANDARD_ARRAY, POINT_BUY_COST, mod, fmtMod, unique, sourceLabel, isAvailable, finalAbilities, abilityOrder, recommendedAbilities,
   validateBackground, parseEquipment, armorWeight, basesFor, madeFrom } from './dndrules.js';
-import { effectsOf, notedFeatures, featTitle } from './dndchoices.js';
+import { whoIs, effectsOf, notedFeatures, featTitle } from './dndchoices.js';
 import { improvementLevels, improvementProblem, improvementRow, beforeImprovement, buildCharacter, gearOptions, startingGear, higherLevelGear, draftFeats } from './dndbuild.js';
 import { TIDIED, draftState, answered, answer, stepProblem, ownBackground, MISSING_TABLE } from './dnddraft.js';
 import { autoDraft, packBag, packFor, addHigherGear } from './dndauto.js';
@@ -27,13 +27,15 @@ const select = (label, options, value, onPick, blank) => {
 
 // ---------- the draft so far ----------
 
-/** Scores that suit the class until somebody changes them. */
+/** Scores that suit the class, as its subclass makes it. */
+const suited = (d) => recommendedAbilities(whoIs(d).klass);
+/** Those scores, until somebody changes them. */
 function seed(d) {
   const same = (key) => d[key] == null || JSON.stringify(d[key]) === d.seeds?.[key], put = (key, value) => { d[key] = value; (d.seeds ??= {})[key] = JSON.stringify(value); };
   d.abilityMethod ??= 'standard';
-  if (d.klass && same('abilities')) put('abilities', recommendedAbilities(d.klass));
+  if (d.klass && same('abilities')) put('abilities', suited(d));
   if (d.klass && d.background && (same('bgBonus') || validateBackground(d))) {
-    const allowed = d.background.abilities?.length ? d.background.abilities : ABILITIES, best = unique([...(d.klass.primaryAbility || []), 'con', 'dex', ...allowed]).filter((a) => allowed.includes(a));
+    const allowed = d.background.abilities?.length ? d.background.abilities : ABILITIES, best = abilityOrder(whoIs(d).klass).filter((a) => allowed.includes(a));
     if (best.length > 1) put('bgBonus', { mode: '2+1', two: best[0], one: best[1], three: best.slice(0, 3) });
   }
 }
@@ -154,8 +156,8 @@ const abilityStep = {
   render(d, ctx) {
     seed(d);
     const allowed = d.background.abilities?.length ? d.background.abilities : ABILITIES, totals = [], left = el('p', { class: 'small', role: 'status' });
-    const rollAll = () => { d.rolls = ABILITIES.map(() => Array.from({ length: 4 }, () => roll(6)).sort((a, b) => b - a)); const best = d.rolls.map((r) => r[0] + r[1] + r[2]).sort((a, b) => b - a), order = Object.entries(recommendedAbilities(d.klass)).sort((a, b) => b[1] - a[1]).map(([a]) => a); d.abilities = Object.fromEntries(order.map((a, i) => [a, best[i]])); };
-    const setMethod = (method) => { d.abilityMethod = method; if (method === 'standard') d.abilities = recommendedAbilities(d.klass); if (method === 'pointbuy') d.abilities = Object.fromEntries(ABILITIES.map((a) => [a, 8])); if (method === 'roll') rollAll(); ctx.update(); };
+    const rollAll = () => { d.rolls = ABILITIES.map(() => Array.from({ length: 4 }, () => roll(6)).sort((a, b) => b - a)); const best = d.rolls.map((r) => r[0] + r[1] + r[2]).sort((a, b) => b - a), order = abilityOrder(whoIs(d).klass); d.abilities = Object.fromEntries(order.map((a, i) => [a, best[i]])); };
+    const setMethod = (method) => { d.abilityMethod = method; if (method === 'standard') d.abilities = suited(d); if (method === 'pointbuy') d.abilities = Object.fromEntries(ABILITIES.map((a) => [a, 8])); if (method === 'roll') rollAll(); ctx.update(); };
     const refresh = () => {
       const now = finalAbilities(d);
       for (const [a, node, step] of totals) { step?.refresh(); node.textContent = `${now[a] === d.abilities[a] ? '' : `${d.abilities[a]} + ${now[a] - d.abilities[a]} = `}${now[a]} (${fmtMod(mod(now[a]))})`; }
@@ -182,7 +184,7 @@ const abilityStep = {
     const named = allowed.map((a) => [a, ABILITY_NAMES[a]]), swap = (key, other) => (v) => { d.bgBonus = { ...d.bgBonus, [key]: v, ...(d.bgBonus[other] === v ? { [other]: d.bgBonus[key] } : {}) }; ctx.update(); };
     refresh();
     return el('div', {}, radios('How to set ability scores', METHODS.map(([value, label]) => ({ value, label })), d.abilityMethod, setMethod), el('div', { class: 'row' }, left,
-      d.abilityMethod === 'roll' ? el('button', { type: 'button', class: 'small', onclick: () => { rollAll(); ctx.update(); } }, '🎲 Roll again') : null, d.abilityMethod === 'standard' ? el('button', { type: 'button', class: 'ghost small', onclick: () => { d.abilities = recommendedAbilities(d.klass); ctx.update(); } }, `What suits a ${d.klass.name}`) : null), tiles,
+      d.abilityMethod === 'roll' ? el('button', { type: 'button', class: 'small', onclick: () => { rollAll(); ctx.update(); } }, '🎲 Roll again') : null, d.abilityMethod === 'standard' ? el('button', { type: 'button', class: 'ghost small', onclick: () => { d.abilities = suited(d); ctx.update(); } }, `What suits a ${d.klass.name}${d.klass.spellcasting || !whoIs(d).klass.spellcasting ? '' : ` (${d.subclassPick})`}`) : null), tiles,
     el('h3', {}, `${d.background.name} raises`), radios('Background increases', [{ value: '2+1', label: 'One by 2, another by 1' }, { value: '1+1+1', label: 'Three by 1' }], b.mode, (mode) => { d.bgBonus = { ...b, mode, three: b.three?.length ? b.three : allowed.slice(0, 3) }; ctx.update(); }),
     b.mode === '1+1+1' ? three.node : el('div', { class: 'v5-fields' }, select('+2', named, b.two, swap('two', 'one')), select('+1', named, b.one, swap('one', 'two'))),
     Number(d.level) >= 4 ? el('p', { class: 'small muted' }, 'Increases from higher levels come in a later step.') : null);
@@ -250,7 +252,7 @@ const equipmentStep = {
       d.shield && !trained.includes('shield') ? el('p', { class: 'notice warn small' }, `A ${d.klass.name} has no training with shields, so one adds nothing to Armor Class.`) : null].filter(Boolean));
     }
     const add = (line) => { d.equipmentText = text.value = `${d.equipmentText.trimEnd()}\n${line}`; making.replaceChildren(el('p', { class: 'small v5-ok', role: 'status' }, `Added ${line}.`)); worn(); ctx.changed(); };
-    const library = el('div', {}), draw = (item) => library.replaceChildren(choicePicker({ items: rowsOf(ctx, 'equipment', d), selected: item, browse: kept(d, 'equipment'), label: 'items', describe: (e) => [e.rarity || '', e.kind || e.category, e.cost, e.damage].filter(Boolean).join(' · '), details: (e) => e.text || '',
+    const library = el('div', {}), draw = (item) => library.replaceChildren(choicePicker({ items: rowsOf(ctx, 'equipment', d), selected: item, browse: kept(d, 'equipment'), label: 'items', describe: (e) => [e.rarity || '', e.kind || e.category, e.cost, e.damage, e.aka && `also called ${e.aka}`].filter(Boolean).join(' · '), details: (e) => e.text || '',
       filters: [{ label: 'Kind of item', all: 'Everything', options: KINDS, fits: ofKind }, { label: 'Rarity', all: 'Any rarity', options: unique(data.equipment.map((e) => e.rarity).filter(Boolean)).map((r) => [r, r[0].toUpperCase() + r.slice(1)]), fits: (e, r) => e.rarity === r }],
       onPick(e) {
         const bases = basesFor(e, data.equipment), base = el('select', { 'aria-label': 'Made from' }, bases.map((b) => el('option', {}, b.name)));

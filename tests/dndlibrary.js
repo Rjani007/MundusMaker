@@ -64,7 +64,7 @@ function levelOnce({ lib, build, choices, levels }, sheet, klass, draft, rng, su
 function plain(sheet) {
   const { advancement, creation, spellDetails, ...d } = structuredClone(sheet), sorted = (list) => list.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).sort();
   delete d.klass.plannedSubclass;
-  d.features = sorted(d.features.map((f) => [f.name, f.source, f.pick, f.slot, f.text])); d.attacks = sorted(d.attacks.map((a) => [a.name, a.bonus, a.damage, a.notes]));
+  d.features = sorted(d.features.map((f) => [f.name, f.source, f.pick, f.slot, f.raised, f.text])); d.attacks = sorted(d.attacks.map((a) => [a.name, a.bonus, a.damage, a.notes]));
   for (const key of ['innateSpells', 'languages', 'saves', 'skills']) d[key] = sorted(d[key]);
   for (const key of Object.keys(d.proficiencies)) d.proficiencies[key] = sorted(d.proficiencies[key]);
   if (d.spellcasting) for (const key of ['cantrips', 'prepared', 'alwaysPrepared', 'spellbook']) if (d.spellcasting[key]) d.spellcasting[key] = sorted(d.spellcasting[key]);

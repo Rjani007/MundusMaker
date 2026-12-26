@@ -91,9 +91,10 @@ test('the Library stores a file from somebody’s own copy whole, with only what
   t.after(async () => { if (child.exitCode === null) { child.kill(); await once(child, 'exit'); } fs.rmSync(root, { recursive: true, force: true }); });
   const base = `http://localhost:${port}`;
   for (let i = 0; i < 100 && !(await fetch(`${base}/api/status`).then((r) => r.ok, () => false)); i++) await new Promise((resolve) => setTimeout(resolve, 30));
-  const stored = await (await fetch(`${base}/api/library`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'My shelf', data: { ...SITE['races.json'], ...SITE['backgrounds.json'], optionalfeature: SITE['optionalfeatures.json'].optionalfeature } }) })).json();
-  assert.equal(stored.format, 2); assert.deepEqual(stored.counts, { race: 4, background: 2, optionalfeature: 2 });
+  const stored = await (await fetch(`${base}/api/library`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'My shelf', data: { ...SITE['races.json'], ...SITE['backgrounds.json'], optionalfeature: SITE['optionalfeatures.json'].optionalfeature, spell: [{ name: 'Old Mab’s Tiny Hut', source: 'HB', level: 3, page: 9, srd52: 'Tiny Hut' }] } }) })).json();
+  assert.equal(stored.format, 2); assert.deepEqual(stored.counts, { spell: 1, race: 4, background: 2, optionalfeature: 2 });
   const pack = await (await fetch(`${base}/api/library/${stored.id}`)).json(), grey = named(pack.race, 'Moth (Grey)');
   assert.deepEqual(grey.skillProficiencies, [{ stealth: true, perception: true }]); assert.ok(!('page' in named(pack.race, 'Lampfolk')));
   assert.deepEqual(named(pack.background, 'Lamplighter').reprintedAs, ['Lamp Warden|HB']); assert.ok(!named(pack.background, 'Lost Copy'));
+  assert.deepEqual(pack.spell, [{ name: 'Old Mab’s Tiny Hut', level: 3, source: 'HB', srd52: 'Tiny Hut' }], 'with the name the free rules have for it');
 });

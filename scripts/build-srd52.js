@@ -359,7 +359,8 @@ async function buildSpells() {
     const dur = x.duration ? `${x.duration.amount} ${x.duration.type}${x.duration.amount === 1 ? '' : 's'}` : '';
     return `${x.concentration ? 'Concentration, up to ' : ''}${dur}`;
   };
-  return (data.spell || []).filter((s) => s.srd52 && !s._copy).map(bySrdName).map((s) => ({
+  // The class lists go by the book's name for a spell, so they are looked up before it gets the SRD's.
+  return (data.spell || []).filter((s) => s.srd52 && !s._copy).map((s) => ({ ...bySrdName(s), classes: classesFor(s) })).map((s) => ({
     name: s.name,
     level: s.level,
     school: SCHOOLS[s.school] || s.school,
@@ -369,7 +370,7 @@ async function buildSpells() {
     components: [s.components?.v && 'V', s.components?.s && 'S', s.components?.m && `M (${typeof s.components.m === 'string' ? cleanTags(s.components.m) : cleanTags(s.components.m?.text || '')})`].filter(Boolean).join(', '),
     duration: durStr(s.duration),
     concentration: !!s.duration?.[0]?.concentration,
-    classes: classesFor(s),
+    classes: s.classes,
     text: flattenEntries(s.entries),
     higherLevel: s.entriesHigherLevel ? flattenEntries(s.entriesHigherLevel) : '',
     ...SRD_SAYS[s.name],
@@ -500,6 +501,8 @@ async function buildOptions(baseData, itemData) {
   if (classes.length !== 12) throw new Error(`expected 12 classes, got ${classes.length} — source format changed?`);
   if (species.length < 9) throw new Error(`only ${species.length} species — source format changed?`);
   if (spells.length < 300) throw new Error(`only ${spells.length} spells — source format changed?`);
+  const unlisted = spells.filter((s) => !s.classes.length).map((s) => s.name);
+  if (unlisted.length) throw new Error(`no class can take ${unlisted.join(', ')} — source format changed?`);
   if (backgrounds.length < 3) throw new Error(`only ${backgrounds.length} backgrounds — source format changed?`);
   if (equipment.length < 180 || magic.length < 300) throw new Error(`only ${equipment.length} pieces of equipment and ${magic.length} magic items — source format changed?`);
   if (equipment.filter((e) => e.text).length < 100) throw new Error('everyday gear lost its descriptions — source format changed?');

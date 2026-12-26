@@ -54,8 +54,10 @@ const featDetail = (name) => String(name || '').match(/[;(]\s*([^)]+)/)?.[1]?.tr
 export const featTitle = (name) => (featDetail(name) ? `${featName(name)} (${featDetail(name)})` : String(name || ''));
 const featNamed = (lib, name) => (lib.feats || []).find((f) => lower(f.name) === lower(featName(name)));
 
-/** The abilities an improvement's feat raises, for feats that cast their spells with that one. */
+/** The abilities an improvement's feat raises. */
 export const raisedBy = (improvement) => Object.entries(improvement?.featAbilities || {}).filter(([, n]) => n > 0).map(([a]) => a);
+/** The ability a feat raised, when its text has its spells cast with that one: there is nothing left to choose. */
+const raisedToCast = (row, raised = []) => (raised.length === 1 && /ability increased by this feat/i.test(row?.text || '') ? raised[0] : '');
 
 // ---------- whose choices ----------
 
@@ -90,7 +92,7 @@ export function whoOnSheet(data, klass, lib = {}) {
     species: named(lib.species, data.species?.name), background: named(lib.backgrounds, data.background?.name),
     trained: (data.skills || []).map((s) => s.key).filter((n) => !picked.has(n)),
     experts: (data.skills || []).filter((s) => s.prof === 'expert' && !honed.has(s.key)).map((s) => s.key),
-    feats: (data.features || []).filter((f) => f.slot).map((f) => ({ slot: f.slot, name: f.name, from: f.source })),
+    feats: (data.features || []).filter((f) => f.slot).map((f) => ({ slot: f.slot, name: f.name, from: f.source, raised: f.raised })),
     languages: (data.languages || []).filter((l) => !picks.languages?.includes(l)),
     cantrips, spellbook: spellbook.filter((n) => !picks['subclass known']?.includes(n)),
   };
@@ -106,7 +108,7 @@ export const isExpertise = (key) => /expertise$/.test(key);
 
 /**
  * The spells that species, backgrounds, classes, subclasses and feats from the
- * user's packs bring: { key, title, from, group, lists, row, ability, raised }.
+ * user's packs bring: { key, title, from, group, lists, row, ability }.
  * `row` is the list that counts, of several the chosen one. The bundled rows
  * need no reading: their spells are written out where they are asked for.
  */
@@ -118,12 +120,12 @@ function spellGivers(who, lib) {
     ...giver('background', background, background?.additionalSpells, background?.name, { group: 'background' }),
     ...giver('class', klass, klass?.progression?.additionalSpells, klass?.name, { ability: own }),
     ...giver('subclass', subclass, subclass?.additionalSpells, subclass?.name, { ability: subclass?.ability || own, list: 'spell list' }),
-    ...who.feats.flatMap((f) => { const row = featNamed(lib, f.name); return lower(row?.name) === 'magic initiate' ? [] : giver(f.slot, row, row?.additionalSpells, f.from, { raised: f.raised }); }),
+    ...who.feats.flatMap((f) => { const row = featNamed(lib, f.name); return lower(row?.name) === 'magic initiate' ? [] : giver(f.slot, row, row?.additionalSpells, f.from, { ability: raisedToCast(row, f.raised) }); }),
   ];
 }
 /** Is this the class's or subclass's own list? Its spells are the class's, ready to cast like any other. */
 const ofClass = (g) => ['class', 'subclass'].includes(g.key);
-/** The ability a list is cast with: its own, its class's, or else the one chosen for it. */
+/** The ability a list is cast with: its own, its class's, the one its feat raised, or else the one chosen for it. */
 const setAbility = (g) => (ABILITIES.includes(g.row?.ability) ? g.row.ability : g.ability);
 const givenAbility = (g, picks) => setAbility(g) || castingAbility(picks, `${g.key} ability`);
 /** Everything on the class list for this character: its subclass's and feats' additions too. */
@@ -179,17 +181,28 @@ export function asksFor(who, lib = {}) {
     if (species.pick.spells) add('lineage ability', `Spellcasting ability for ${trait}`, species.name, castingOptions, 1, { group: 'species' });
   }
 
+  // What somebody is trained with before choosing anything. `gifts`: the feats from packs, which say what they train.
+  const gifts = who.feats.map((f) => ({ ...f, row: featNamed(lib, f.name) })).filter((f) => isImported(f.row));
+  const sure = [...who.trained, ...classTools(klass), ...[background, ...(isImported(species) ? [species] : []), ...gifts.map((f) => f.row)].flatMap(namedTools), ...gifts.flatMap((f) => f.row.skills || []), ...features.flatMap((f) => [...(f.gives?.skills || []), ...(f.gives?.tools || [])])];
+  const had = () => unique([...sure, ...asks.filter((a) => a.skill || a.tool).flatMap((a) => chosen(a.key))]);
+
   // tools
-  const toolAsk = (key, title, row, from, group) => {
+  const toolAsk = (key, title, from, tools, pick, group) => {
+    const mine = had();
+    // Somebody who has them all already chooses any other tool instead.
+    if (tools.filter((n) => !mine.includes(n)).length < pick) tools = unique([...tools, ...toolsOf('', lib)]);
+    add(key, title, from, known(tools.map((name) => ({ name })), mine), pick, { group, list: true, tool: true, give: (names) => ({ tools: names }) });
+  };
+  const toolsFrom = (key, title, row, from, group) => {
     const any = toolWords(row).filter((t) => ANY_TOOL[t]), choices = row?.toolChoices || [], kinds = [...any, ...choices.flatMap((c) => c.from)], pick = choices.reduce((n, c) => n + c.count, any.length);
     const what = unique(kinds).length === 1 && ANY_TOOL[kinds[0]] ? ANY_TOOL[kinds[0]][1] : plural('Tool', pick);
-    add(key, title ? `${title} · ${lower(what)}` : what, from, unique(kinds.flatMap((t) => (ANY_TOOL[t] ? toolsOf(ANY_TOOL[t][0], lib) : [titleCase(t)]))).map((name) => ({ name })), pick, { group, list: true, give: (tools) => ({ tools }) });
+    toolAsk(key, title ? `${title} · ${lower(what)}` : what, from, unique(kinds.flatMap((t) => (ANY_TOOL[t] ? toolsOf(ANY_TOOL[t][0], lib) : [titleCase(t)]))), pick, group);
   };
-  toolAsk('background tool', '', background, background?.name, 'background');
-  if (isImported(species)) toolAsk('species tool', '', species, species.name, 'species');
+  toolsFrom('background tool', '', background, background?.name, 'background');
+  if (isImported(species)) toolsFrom('species tool', '', species, species.name, 'species');
   const kits = klass?.progression?.startingProficiencies?.toolProficiencies || [], anyKits = kits.flatMap((k) => Object.entries(k).filter(([t]) => ANY_TOOL[t]));
-  if (anyKits.length) add('class tools', anyKits.length === 1 ? `${ANY_TOOL[anyKits[0][0]][1]}${anyKits[0][1] > 1 ? 's' : ''}` : 'Tool or instrument', `${klass.name} 1`,
-    known(anyKits.flatMap(([t]) => toolsOf(ANY_TOOL[t][0], lib)).map((name) => ({ name })), chosen('background tool')), Math.max(...anyKits.map(([, n]) => Number(n) || 1)), { list: true, give: (tools) => ({ tools }) });
+  if (anyKits.length) toolAsk('class tools', anyKits.length === 1 ? `${ANY_TOOL[anyKits[0][0]][1]}${anyKits[0][1] > 1 ? 's' : ''}` : 'Tool or instrument', `${klass.name} 1`,
+    anyKits.flatMap(([t]) => toolsOf(ANY_TOOL[t][0], lib)), Math.max(...anyKits.map(([, n]) => Number(n) || 1)), 'features');
 
   // features that name their options, like Divine Order and Hunter's Prey
   for (const f of features.filter((x) => x.options && x.pick)) add(lower(f.name), f.name, `${f.from} ${f.level}`, f.options, f.pick, {
@@ -229,12 +242,10 @@ export function asksFor(who, lib = {}) {
     });
   }
 
-  // skills. `gifts`: the feats from packs, which say what they train; `sure`: the skills nobody has to choose
-  const gifts = who.feats.map((f) => ({ ...f, row: featNamed(lib, f.name) })).filter((f) => isImported(f.row));
-  const sure = [...who.trained, ...gifts.flatMap((f) => f.row.skills || []), ...features.flatMap((f) => f.gives?.skills || [])];
+  // skills
   const skillAsk = (key, title, from, names, pick, { again, ...extra } = {}) => {
     // `again`: doubling the bonus helps with a skill somebody has already, too
-    const mine = again ? [] : unique([...sure, ...asks.filter((a) => a.skill).flatMap((a) => chosen(a.key))]);
+    const mine = again ? [] : had();
     // Somebody who has them all already chooses another skill instead.
     if (names.filter((n) => !mine.includes(n)).length < pick) names = unique([...names, ...SKILL_NAMES]);
     add(key, title, from, known(names.map((name) => ({ name })), mine), pick, { group: 'skills', list: true, skill: true, give: (picked) => ({ skills: picked.filter((n) => SKILL_NAMES.includes(n)), tools: picked.filter((n) => !SKILL_NAMES.includes(n)) }), ...extra });
@@ -285,10 +296,8 @@ export function asksFor(who, lib = {}) {
     if (g.lists.length > 1) add(`${g.key} list`, `${g.title} · spells`, g.from, g.lists.map((l) => ({ name: l.name, text: listText(l) })), 1, { group: g.group });
     if (!g.row) continue;
     const { fixed, choose } = knownSpells(g.row, level, !ofClass(g)), sets = [...new Set(choose.map((c) => `${c.from}|${c.uses}`))].map((key) => choose.filter((c) => `${c.from}|${c.uses}` === key));
-    // Some feats cast with the ability they raise.
-    const raised = CASTING.filter((a) => g.raised?.includes(a)), able = CASTING.filter((a) => !g.row.ability?.choose || g.row.ability.choose.includes(a));
-    if (!setAbility(g) && (fixed.length || choose.length)) add(`${g.key} ability`, `${g.title} · spellcasting ability`, g.from,
-      able.map((a) => ({ name: ABILITY_NAMES[a], off: raised.length && !raised.includes(a) ? `${g.title} raised ${ABILITY_NAMES[raised[0]]}` : '' })), 1, { group: g.group });
+    const able = CASTING.filter((a) => !g.row.ability?.choose || g.row.ability.choose.includes(a));
+    if (!setAbility(g) && (fixed.length || choose.length)) add(`${g.key} ability`, `${g.title} · spellcasting ability`, g.from, able.map((a) => ({ name: ABILITY_NAMES[a] })), 1, { group: g.group });
     sets.forEach(([c, ...more], i) => {
       const count = more.reduce((n, x) => n + x.count, c.count), fits = spells.filter((s) => c.fits(s) && (!c.levels.length || c.levels.includes(s.level)) && !fixed.some((f) => lower(f.name) === lower(s.name)));
       spellAsk(`${g.key} spells${i ? ` ${i + 1}` : ''}`, `${g.title} · ${plural(c.levels.every((n) => n === 0) && c.levels.length ? 'cantrip' : 'spell', count)}`, g.from, fits, count, { give: (names) => ({ innate: innate(names, g.title, givenAbility(g, picks), c.uses) }) });
@@ -352,14 +361,14 @@ export function asksFor(who, lib = {}) {
     spellAsk(key('spell'), `${source} · level 1 spell`, f.from, rows.filter((s) => s.level === 1), 1, { give: (names) => ({ innate: innate(names, source, castingAbility(picks, key('ability')), 1) }) });
   }
 
-  for (const f of features) if (f.toolChoices) toolAsk(`${lower(f.name)} tools`, f.name, f, `${f.from} ${f.level}`, 'skills');
+  for (const f of features) if (f.toolChoices) toolsFrom(`${lower(f.name)} tools`, f.name, f, `${f.from} ${f.level}`, 'skills');
   for (const f of gifts) {
-    toolAsk(`${f.slot} tools`, f.row.name, f.row, f.from, 'skills');
+    toolsFrom(`${f.slot} tools`, f.row.name, f.row, f.from, 'skills');
     add(`${f.slot} save`, `${f.row.name} · saving throws`, f.from, known((f.row.saveChoices || []).map((a) => ({ name: ABILITY_NAMES[a] })), (klass?.saves || []).map((a) => ABILITY_NAMES[a])), 1, { give: ([name]) => ({ saves: ABILITIES.filter((a) => ABILITY_NAMES[a] === name) }) });
   }
 
   // expertise and languages come last: they depend on the skills above
-  const trained = unique([...sure, ...asks.filter((a) => a.skill).flatMap((a) => chosen(a.key))]).filter((n) => SKILL_NAMES.includes(n));
+  const trained = had().filter((n) => SKILL_NAMES.includes(n));
   // An older sheet has the expertise its class gave so far, just not as picks.
   const table = EXPERTISE[klass?.name], credited = who.older ? Math.max(0, Math.min(who.experts.length, atLevel(table, who.sheet.level) - (who.sheet.picks.expertise?.length || 0))) : 0;
   add('expertise', klass?.name === 'Wizard' ? 'Scholar · Expertise' : 'Expertise', klass?.name, known(trained.filter((n) => klass?.name !== 'Wizard' || SCHOLAR.includes(n)).map((name) => ({ name })), who.experts),

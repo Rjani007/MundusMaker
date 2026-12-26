@@ -4,7 +4,7 @@
 
 import { ABILITIES, STARTING, lower, unique, mod, fmtMod, profBonus, defaults, finalAbilities, sourceLabel, trainingName, titleCase, equipmentChoices, parseEquipment, gearItem,
   armorClass, extraHp, speedOf, weaponAttack } from './dndrules.js';
-import { whoIs, asksFor, prunePicks, effectsOf, applyEffects, alwaysPrepared, spellCounts, featName, featTitle } from './dndchoices.js';
+import { whoIs, asksFor, raisedBy, prunePicks, effectsOf, applyEffects, alwaysPrepared, spellCounts, featName, featTitle } from './dndchoices.js';
 
 // ---------- ability score improvements and feats ----------
 
@@ -87,11 +87,11 @@ export function improve(abilities, pick, feats) {
 /** A Barbarian's and a Monk's level 20 raises two scores by 4, to 25 at most. */
 export const capstone = (abilities, klass, level) => ({ ...abilities, ...(level === 20 ? Object.fromEntries((CAPSTONES[klass?.name] || []).map((a) => [a, Math.max(abilities[a], Math.min(25, Number(abilities[a]) + 4))])) : {}) });
 
-/** The sheet row for an improvement: the increase, or the feat with its slot for later choices. */
+/** The sheet row for an improvement: the increase, or the feat with its slot and what it raised, for later choices. */
 export function improvementRow(pick, klass, level, feats) {
   if (pick?.improvement === 'asi') return { name: 'Ability increase', source: `${klass.name} ${level}`, text: ABILITIES.filter((a) => pick.abilityIncreases?.[a]).map((a) => `${a.toUpperCase()} +${pick.abilityIncreases[a]}`).join(', ') };
-  const feat = featNamed(feats, pick?.feat);
-  return feat ? { name: feat.name, source: `Feat · ${klass.name} ${level}`, text: [feat.text, pick.featNotes].filter(Boolean).join('\n\n'), slot: `level ${level}` } : null;
+  const feat = featNamed(feats, pick?.feat), raised = raisedBy(pick);
+  return feat ? { name: feat.name, source: `Feat · ${klass.name} ${level}`, text: [feat.text, pick.featNotes].filter(Boolean).join('\n\n'), slot: `level ${level}`, ...(raised.length ? { raised } : {}) } : null;
 }
 
 /** A draft's ability scores at a level, with the improvements chosen by then. */

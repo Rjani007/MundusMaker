@@ -1,7 +1,7 @@
 // "Build one for me": answers whatever a D&D draft still asks. What is already
 // chosen stays. Pure; `rng` is a function returning 0 to 1.
 
-import { ABILITIES, ABILITY_NAMES, SKILLS, lower, unique, canonSkill, isAvailable, recommendedAbilities, validateAbilities, validateBackground,
+import { ABILITY_NAMES, SKILLS, lower, unique, canonSkill, isAvailable, abilityOrder, recommendedAbilities, validateAbilities, validateBackground,
   spellProgression, parseEquipment, gearItem, basesFor, madeFrom, armorClass, armorWeight, isTrained, masteryOf } from './dndrules.js';
 import { whoIs, effectsOf } from './dndchoices.js';
 import { improvementLevels, improvementProblem, beforeImprovement, eligibleFeat, abilitiesAt, startingGear, higherLevelGear } from './dndbuild.js';
@@ -24,7 +24,6 @@ const LIKED = {
   size: ['Medium'], 'warrior cantrips': ['Guidance', 'Sacred Flame', 'Starry Wisp'], metamagic: ['Quickened Spell', 'Twinned Spell', 'Empowered Spell'],
   'spell mastery 1': ['Magic Missile'], 'spell mastery 2': ['Misty Step', 'Scorching Ray'], 'signature spells': ['Fireball', 'Counterspell'], 'subclass known': ['Fireball'],
 };
-const order = (klass) => unique([...(klass.primaryAbility || []), klass.spellcasting?.ability, 'con', 'dex', 'wis', ...ABILITIES]).filter((a) => ABILITIES.includes(a));
 
 /** Magic items of a rarity this character could use, as inventory lines. Cursed ones are left to the GM. */
 export function usefulItems(rarity, draft, carried, lib) {
@@ -102,7 +101,7 @@ function chooseFor(ask, have, d, lib, rng) {
   }
   if (ask.store === 'spellbook') return fillBook(c, level, ask.spells, liked, have, rng).slice(0, ask.pick);
   if (ask.store === 'spells') return prepare(ask.spells, ask.pick, liked, have, level, rng);
-  const main = order(c)[0], scores = abilitiesAt(d, lib), mental = ['int', 'wis', 'cha'].sort((a, b) => scores[b] - scores[a]), carried = parseEquipment(d.equipmentText ?? startingGear(d), lib.equipment).items.filter((e) => e.damage && masteryOf(e).length).map((e) => e.base || e.name);
+  const main = abilityOrder(c)[0], scores = abilitiesAt(d, lib), mental = ['int', 'wis', 'cha'].sort((a, b) => scores[b] - scores[a]), carried = parseEquipment(d.equipmentText ?? startingGear(d), lib.equipment).items.filter((e) => e.damage && masteryOf(e).length).map((e) => e.base || e.name);
   const first = /ability$/.test(ask.key) ? [ABILITY_NAMES[['int', 'wis', 'cha'].includes(c.spellcasting?.ability) ? c.spellcasting.ability : mental[0]]] : /fighting style$/.test(ask.key) ? STYLES[c.name] || [] : / skills$/.test(ask.key) ? some(rng, open.filter((n) => SKILLS.some(([skill]) => skill === n)), left)
     : { cantrips: liked, mastery: carried, expertise: EXPERT[c.name], skillPicks: [...some(rng, SKILLS.filter(([, a]) => a === main).map(([n]) => n), 1), 'Perception'],
       invocations: ['Agonizing Blast (Eldritch Blast)', ...(have.some((n) => PACTS.includes(n)) ? [] : [pick(rng, PACTS)])] }[ask.key] || LIKED[ask.key] || [];
@@ -115,14 +114,15 @@ export function autoDraft(d, lib, rng = Math.random) {
   const free = (rows) => (rows || []).filter((x) => isAvailable(x, d));
   d.level = Math.max(1, Math.min(20, Number(d.level) || 1)); d.role ??= 'PC'; d.picks ??= {};
   d.klass ||= pick(rng, free(lib.classes).filter((c) => spellProgression(c, d.level).supported && c.features?.length));
-  const c = d.klass, main = order(c), subclasses = free(c.subclasses);
+  const c = d.klass, subclasses = free(c.subclasses);
   if (d.level >= 3 && !subclasses.some((s) => s.name === d.subclassPick)) d.subclassPick = pick(rng, subclasses.filter((s) => s.features?.length))?.name || '';
+  const caster = whoIs(d).klass, main = abilityOrder(caster);
   d.species ||= pick(rng, free(lib.species));
   if (!d.background) {
     const score = (b) => (b.abilities?.length ? b.abilities.includes(main[0]) * 3 + b.abilities.includes(main[1]) + b.abilities.includes('con') : 0), best = Math.max(...free(lib.backgrounds).map(score));
     d.background = pick(rng, free(lib.backgrounds).filter((b) => score(b) === best));
   }
-  if (validateAbilities({ abilityMethod: 'standard', ...d })) Object.assign(d, { abilityMethod: 'standard', abilities: recommendedAbilities(c) });
+  if (validateAbilities({ abilityMethod: 'standard', ...d })) Object.assign(d, { abilityMethod: 'standard', abilities: recommendedAbilities(caster) });
   if (validateBackground(d)) { const allowed = main.filter((a) => !d.background.abilities?.length || d.background.abilities.includes(a)); d.bgBonus = { mode: '2+1', two: allowed[0], one: allowed[1], three: allowed.slice(0, 3) }; }
 
   const stuck = new Set(), ask = (groups) => {
