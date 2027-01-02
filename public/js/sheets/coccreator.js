@@ -69,7 +69,7 @@ const whoStep = {
     const name = input(d, 'name', 'You can name them later'), quick = el('select', { 'aria-label': 'Occupation for the quick build' },
       el('option', { value: '' }, 'Any occupation'), R.occupationsFor(ctx.data, d.era).filter((o) => !o.custom).map((o) => el('option', {}, o.name)));
     return el('div', {},
-      el('p', { class: 'small muted' }, 'Who they are, and when. Only the age matters to the rules; leave the rest for later if you like.'),
+      el('p', { class: 'small muted' }, 'Only the era and the age affect the rules. The rest can wait.'),
       el('div', { class: 'creator-field' }, 'Era', radios('Era', [{ value: '1920s', label: '1920s' }, { value: 'Modern', label: 'Modern day' }], R.isModern(d.era) ? 'Modern' : '1920s', (v) => {
         d.era = v; d.weapons = [];
         if (d.occupation && !R.occupationsFor(ctx.data, v).some((o) => o.name === d.occupation)) { d.occupation = ''; forgetOccupation(d); }
@@ -84,7 +84,7 @@ const whoStep = {
         field('Residence', input(d, 'residence', 'Where they live now')), field('Birthplace', input(d, 'birthplace'))),
       el('datalist', { id: 'coc-languages' }, R.specNames('Language', ctx.data).map((x) => el('option', { value: x }))),
       el('div', { class: 'choice-detail' }, el('strong', {}, 'In a hurry?'),
-        el('p', { class: 'small muted' }, 'Build a complete, legal investigator now, backstory included. Every step stays open for changes.'),
+        el('p', { class: 'small muted' }, 'Makes a finished investigator with a backstory. You can still change every step.'),
         el('div', { class: 'row' }, quick, el('button', { type: 'button', class: 'primary', onclick: () => buildForMe(d, ctx, quick.value) }, '🎲 Build one for me'))));
   },
   validate: (d, ctx) => (R.ageBracket(ctx.data, d.age) ? null : 'Investigators start between 15 and 89 years old.'),
@@ -115,8 +115,8 @@ const charStep = {
     };
     const wrap = el('div', {}, radios('How to set characteristics', R.METHODS.map(([value, label]) => ({ value, label })), d.method, setMethod),
       el('p', { class: 'small muted' }, {
-        quick: `Place ${data.quickCharacteristics.join(', ')}. Pick a value, then click where it goes; click a placed value to take it back.`,
-        roll: 'STR, CON, DEX, APP and POW roll 3D6 × 5; SIZ, INT and EDU roll (2D6 + 6) × 5.',
+        quick: `Place ${data.quickCharacteristics.join(', ')}. Pick a value and click where it goes. Click a placed value to take it back.`,
+        roll: 'STR, CON, DEX, APP and POW are 3D6 × 5. SIZ, INT and EDU are (2D6 + 6) × 5.',
         points: `Share ${data.pointPool} points between all eight, each from ${data.pointPoolRange[0]} to ${data.pointPoolRange[1]}.`,
         manual: 'For dice rolled at the table, or an investigator you already have. Type each characteristic as it was before any changes for age.',
       }[d.method]));
@@ -169,7 +169,7 @@ const charStep = {
       wrap.append(el('label', { class: 'small coc-check' }, el('input', { type: 'checkbox', checked: w.on, onchange: (ev) => { d.ageEffects = ev.target.checked; forgetAge(d); ctx.update(); } }),
         ` Apply the changes for age${d.method === 'quick' ? ' (quick-fire investigators usually skip them)' : ''}`));
       const facts = [b.edu && `EDU ${signed(b.edu)}`, b.app && `APP ${signed(b.app)}`, b.mov && `Move ${signed(b.mov)}`].filter(Boolean);
-      if (w.on && facts.length) wrap.append(el('p', { class: 'small' }, `At this age: ${facts.join(' · ')}.`));
+      if (w.on && facts.length) wrap.append(el('p', { class: 'small' }, `At this age: ${facts.join(', ')}.`));
       if (w.on && w.need) {
         const left = live(el('strong', {}), () => { const n = w.need - R.ageWork(d, data).used; return n > 0 ? `${n} points left to take` : n < 0 ? `${-n} points too many` : '✓ Done'; });
         wrap.append(el('div', { class: 'small' }, `Take ${w.need} points in total from ${listing(w.pool)}. `, left),
@@ -214,7 +214,7 @@ const occupationStep = {
       const rows = list.filter((o) => (!occView.group || o.group === occView.group) && (!q || `${o.name} ${skillLine(o)}`.toLowerCase().includes(q)));
       if (occView.sort === 'points') rows.sort((a, b) => R.occupationPoints(b, chars) - R.occupationPoints(a, chars));
       grid.replaceChildren(...rows.map((o) => el('button', { type: 'button', class: `choice-card${o === occ ? ' selected' : ''}`, 'aria-pressed': String(o === occ), onclick: () => pick(o) },
-        el('strong', {}, o.name), el('span', { class: 'small' }, `${R.occupationPoints(o, chars)} points · Credit Rating ${o.creditRating.join('–')}`),
+        el('strong', {}, o.name), el('span', { class: 'small' }, `${R.occupationPoints(o, chars)} points, Credit Rating ${o.creditRating.join(' to ')}`),
         el('span', { class: 'muted small' }, o.custom ? 'Name the job yourself and choose all eight skills.' : skillLine(o)))));
       if (!rows.length) grid.append(el('p', { class: 'muted small' }, 'No occupation matches. Try a skill name, or make your own.'));
     };
@@ -228,7 +228,7 @@ const occupationStep = {
       occ ? el('div', { class: 'choice-detail coc-chosen' }, el('strong', {}, occ.name),
         el('p', { class: 'small' }, `${R.occupationPoints(occ, chars)} occupation points (${R.formulaLabel(occ)}). Credit Rating ${occ.creditRating.join(' to ')}.`),
         el('p', { class: 'small muted' }, `Skills: ${skillLine(occ)}.`),
-        field(occ.custom ? 'What is the job called?' : 'Shown on the sheet as', input(d, 'occupationTitle', occ.custom ? 'Lighthouse keeper' : occ.name))) : el('p', { class: 'small muted' }, 'The points shown are what each job gives this investigator’s characteristics.'),
+        field(occ.custom ? 'What is the job called?' : 'Shown on the sheet as', input(d, 'occupationTitle', occ.custom ? 'Telephone operator' : occ.name))) : el('p', { class: 'small muted' }, "The points are worked out from this investigator's characteristics."),
       el('div', { class: 'row choice-filters' }, search, group, sort,
         el('button', { type: 'button', class: 'ghost small', title: 'Pick one at random', onclick: () => pick(pickOne(list.filter((o) => !o.custom))) }, '🎲 Surprise me')), grid);
   },
@@ -318,7 +318,7 @@ const occSkillStep = {
       credit = el('select', { 'aria-label': 'Credit Rating', onchange: (ev) => { d.quick['Credit Rating'] = ev.target.value === '' ? '' : Number(ev.target.value); ctx.update(); } }, el('option', { value: '' }, '–'), R.quickCreditOptions(occ, data).map((v) => el('option', { value: v }, `${v}%`)));
       credit.value = d.quick['Credit Rating'] ?? '';
     } else credit = number(d.credit, (v) => { d.credit = v || 0; refresh(); }, { min: lo, max: hi, 'aria-label': 'Credit Rating' });
-    refreshers.push(() => { const m = R.moneyFor(data, d.era, R.creditOf(d)); standard.textContent = ` ${lo} to ${hi}${m ? ` · ${m.label.toLowerCase()}, ${m.cash} cash` : ''}`; creditTotal.textContent = `${R.creditOf(d)}%`; });
+    refreshers.push(() => { const m = R.moneyFor(data, d.era, R.creditOf(d)); standard.textContent = ` ${lo} to ${hi}${m ? ` (${m.label.toLowerCase()}, ${m.cash} cash)` : ''}`; creditTotal.textContent = `${R.creditOf(d)}%`; });
     refresh();
 
     return el('div', {}, specLists(data),
@@ -375,7 +375,7 @@ const personalStep = {
       ctx.update();
     };
     return el('div', {}, specLists(data),
-      el('p', { class: 'small muted' }, quick ? 'Four skills outside the job, each 20 above its starting value.' : 'INT × 2 points for anything the job doesn’t cover. ● marks occupation skills, which you may raise further. Cthulhu Mythos and Credit Rating can’t be bought here.'),
+      el('p', { class: 'small muted' }, quick ? 'Four skills outside the job, each 20 above its starting value.' : "INT × 2 points for anything the job doesn't cover. ● marks occupation skills, which you may raise further. Cthulhu Mythos and Credit Rating can't be bought here."),
       bar, el('div', { class: 'coc-cells' }, cells),
       el('div', { class: 'row' }, el('span', { class: 'small' }, 'Add a skill'), which, spec, el('button', { type: 'button', class: 'small', onclick: add }, '+ Add'), el('span', { class: 'spacer' }),
         el('button', { type: 'button', class: 'small', onclick: () => { R.autoPersonal(d, data); ctx.update(); } }, '🎲 Choose for me'),
@@ -396,12 +396,12 @@ const gearStep = {
     return el('div', {},
       el('h3', {}, 'Money'), el('p', { class: 'small muted' }, `Credit Rating ${credit}: ${(money.label || '').toLowerCase()} in the ${R.isModern(d.era) ? 'modern day' : '1920s'}. Type over a figure to change it.`),
       el('div', { class: 'coc-money' }, field('Cash in hand', input(d, 'cash', money.cash)), field('Spending level', input(d, 'spendingLevel', money.spending)), field('Assets', input(d, 'assets', money.assets))),
-      el('h3', {}, 'Weapons'), el('p', { class: 'small muted' }, 'Most investigators carry none. Each one takes its chance to hit from the skill on the sheet.'),
+      el('h3', {}, 'Weapons'), el('p', { class: 'small muted' }, 'Most investigators carry none. The chance to hit is the skill on the sheet.'),
       groups.map((g) => {
         const rows = data.weapons.filter((w) => w.skill === g), pct = R.weaponRow(rows[0], sheet, data).skill;
         return el('details', { class: 'coc-weapons', open: rows.some((w) => d.weapons.includes(w.name)) }, el('summary', {}, `${g} ${pct}%`, trained.has(g) ? el('span', { class: 'v5-ok' }, ' ● trained') : ''),
           rows.map((w) => el('label', { class: 'coc-weapon' }, el('input', { type: 'checkbox', checked: d.weapons.includes(w.name), onchange: (ev) => { d.weapons = ev.target.checked ? [...d.weapons, w.name] : d.weapons.filter((x) => x !== w.name); } }),
-            el('span', {}, w.name), el('span', { class: 'small muted' }, [w.damage, w.range, w.ammo && `${w.ammo} shots`, w.malf && `malfunctions on ${w.malf}`].filter(Boolean).join(' · ')))));
+            el('span', {}, w.name), el('span', { class: 'small muted' }, [w.damage, w.range, w.ammo && `${w.ammo} shots`, w.malf && `malfunctions on ${w.malf}`].filter(Boolean).join(', ')))));
       }),
       field('Gear and possessions', gear),
       el('div', { class: 'coc-suggest' }, GEAR[R.isModern(d.era) ? 'Modern' : '1920s'].map((g) => el('button', { type: 'button', class: 'ghost small', onclick: () => addGear(g) }, `+ ${g}`))));
@@ -410,9 +410,9 @@ const gearStep = {
 };
 
 const PROMPTS = {
-  description: 'What people notice first', ideology: 'What they hold to when everything else goes', significantPeople: 'Who matters, and why', meaningfulLocations: 'Where they go, or can’t go back to',
-  treasuredPossessions: 'What they would run into a fire for', traits: 'How a friend would describe them', injuries: 'Old wounds, if any', phobias: 'Usually blank until play fills it in',
-  tomes: 'Usually blank at the start', encounters: 'Usually blank at the start', story: 'Anything longer: how they got here',
+  description: 'What people notice first', ideology: 'What they believe in', significantPeople: 'Who matters to them', meaningfulLocations: 'A place that matters to them',
+  treasuredPossessions: 'Something they would hate to lose', traits: 'How a friend would describe them', injuries: 'Old wounds, if any', phobias: 'Usually blank at the start',
+  tomes: 'Usually blank at the start', encounters: 'Usually blank at the start', story: 'Anything longer about their past',
 };
 const backstoryStep = {
   key: 'backstory', title: 'Backstory', optional: true,
@@ -420,7 +420,7 @@ const backstoryStep = {
     tidy(d);
     const key = d.keyConnection || '';
     return el('div', {},
-      el('p', { class: 'small muted' }, 'A line for each is plenty. Star the one that matters most: that is their key connection, the thing that can pull them back when their sanity slips.'),
+      el('p', { class: 'small muted' }, 'One line each is enough. Star the most important one. It becomes their key connection, which can help them recover Sanity.'),
       R.BACKSTORY.map(([k, label]) => {
         const box = area(d.backstory, k, PROMPTS[k], k === 'story' ? 5 : 2);
         const canKey = ['ideology', 'significantPeople', 'meaningfulLocations', 'treasuredPossessions', 'traits'].includes(k);
@@ -437,12 +437,12 @@ const reviewStep = {
   key: 'review', title: 'Review',
   render(d, ctx) {
     tidy(d);
-    const data = ctx.data, issues = R.creationIssues(d, data), name = input(d, 'name', 'Investigator’s name');
+    const data = ctx.data, issues = R.creationIssues(d, data), name = input(d, 'name', "Investigator's name");
     const wrap = el('div', {}, el('div', { class: 'row' }, field('Name', name),
       el('button', { type: 'button', class: 'ghost', title: 'Suggest a name for this era', 'aria-label': 'Suggest a name', onclick: () => { d.name = name.value = randomName(nameStyle(d)); ctx.changed(); } }, '🎲')));
     if (issues.length) wrap.append(el('div', { class: 'notice warn' }, el('strong', {}, 'Still to do'), el('ul', {}, issues.map(([step, msg]) => el('li', {}, `${step}: ${msg}`)))));
     else wrap.append(el('div', { class: 'notice' }, 'Everything checks out. Create the character to add the sheet to your world; it stays editable there.'));
-    if (d.auto) wrap.append(el('div', { class: 'row' }, el('button', { type: 'button', class: 'ghost small', onclick: () => buildForMe(d, ctx) }, '🎲 Build another'), el('span', { class: 'small muted' }, 'A different investigator with the same era.')));
+    if (d.auto) wrap.append(el('div', { class: 'row' }, el('button', { type: 'button', class: 'ghost small', onclick: () => buildForMe(d, ctx) }, '🎲 Build another'), el('span', { class: 'small muted' }, 'Makes a different investigator for the same era.')));
     if (!issues.length) {
       const preview = el('div', { class: 'v5-preview', inert: '' });
       preview.innerHTML = familiarHtml('coc7', withSkillBases(R.buildInvestigator(d, data), data), { name: d.name || '' });
@@ -454,17 +454,17 @@ const reviewStep = {
 };
 
 export const wizard = {
-  intro: 'An investigator by the 7th-edition book: characteristics, a livelihood, skills, money, and the life they had before all this. Every sum is checked as you go, and any step can be done for you.',
+  intro: 'Make an investigator with the 7th Edition rules. The numbers are checked as you go, and the 🎲 buttons can fill in a step for you.',
   summary(d, data) {
     tidy(d);
     const c = R.finalChars(d, data), occ = R.occupationOf(d, data), ready = CHARS.every((k) => c[k]);
     const x = ready ? R.derive({ characteristics: c, age: d.age, ageEffects: R.usesAge(d) }, data) : null;
     const quick = d.skillMethod === 'quick', credit = R.creditOf(d), top = ready && occ ? R.skillTable(d, data).filter((s) => s.value > s.base).sort((a, b) => b.value - a.value).slice(0, 4) : [];
     return el('div', {}, el('div', { class: 'creator-kicker' }, 'YOUR INVESTIGATOR'), el('h2', {}, d.name || 'Not yet named'),
-      el('p', { class: 'muted small' }, [d.occupationTitle || occ?.name || 'No occupation yet', d.era, d.age ? `age ${d.age}` : ''].filter(Boolean).join(' · ')),
+      el('p', { class: 'muted small' }, [d.occupationTitle || occ?.name || 'No occupation yet', d.era, d.age ? `age ${d.age}` : ''].filter(Boolean).join(', ')),
       el('div', { class: 'creator-ability-summary coc-attrs' }, CHARS.map((k) => el('div', {}, el('span', { class: 'muted small' }, k), el('strong', {}, c[k] || '–')))),
       el('dl', { class: 'creator-facts' }, [['Hit points', x?.hpMax ?? '–'], ['Sanity', x?.sanStart ?? '–'], ['Magic points', x?.mpMax ?? '–'], ['Luck', d.luck || '–'], ['Move', x?.move ?? '–'], ['Damage bonus', x?.damageBonus ?? '–'],
-        ['Credit Rating', credit || (occ ? occ.creditRating.join('–') : '–')],
+        ['Credit Rating', credit || (occ ? occ.creditRating.join(' to ') : '–')],
         ...(quick || !ready ? [] : [['Occupation points', occ ? `${R.occupationSpent(d)} / ${R.occupationBudget(d, data)}` : '–'], ['Interest points', `${R.personalSpent(d)} / ${R.personalBudget(d, data)}`]]),
       ].map(([k, v]) => [el('dt', {}, k), el('dd', {}, String(v))])),
       top.length ? el('p', { class: 'small muted' }, `Best at ${listing(top.map((s) => `${s.name} ${s.value}%`))}`) : null);

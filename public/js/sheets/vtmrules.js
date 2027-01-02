@@ -156,9 +156,9 @@ export function spendXp(data, spec) {
     target = 'Blood Potency'; before = Number(data.bloodPotency || 0); after = before + 1;
     if (after > 10) throw new Error('Blood Potency is already at 10.');
   } else if (kind === 'specialty') {
-    if (!target) throw new Error('Use “Skill: Specialty” so the sheet knows where to put it.');
+    if (!target) throw new Error('Use "Skill: Specialty" so the sheet knows where to put it.');
     const parts = target.split(':');
-    if (parts.length < 2 || !parts.slice(1).join(':').trim()) throw new Error('Use “Skill: Specialty”.');
+    if (parts.length < 2 || !parts.slice(1).join(':').trim()) throw new Error('Use "Skill: Specialty".');
     const skill = findKey(ALL_SKILLS, parts[0]);
     if (!skill) throw new Error('Use a skill name from the sheet before the colon.');
     target = `${skill}: ${parts.slice(1).join(':').trim()}`;
@@ -297,8 +297,8 @@ export function specialtyError(d, data) {
   const skills = d.skills || {}, list = d.specialties || [];
   for (const sp of list) {
     if (sp.free && !sp.skill) return 'Choose the skill for your free specialty.';
-    if (!ALL_SKILLS.includes(sp.skill)) return 'A specialty names a skill that isn’t on the sheet.';
-    if (!num(skills[sp.skill])) return `${sp.skill} has no dots, so it can’t have a specialty yet.`;
+    if (!ALL_SKILLS.includes(sp.skill)) return "A specialty names a skill that isn't on the sheet.";
+    if (!num(skills[sp.skill])) return `${sp.skill} has no dots, so it can't have a specialty yet.`;
     if (!String(sp.name || '').trim()) return `Name your ${sp.skill} specialty.`;
   }
   const keys = list.map((sp) => `${sp.skill}:${lower(sp.name)}`);
@@ -316,7 +316,7 @@ export function specialtyError(d, data) {
 export function ageError(d, data) {
   const clan = clanOf(d, data), age = ageOf(d, data);
   if (!age) return 'Choose how long ago they were Embraced.';
-  if (!agesFor(clan, data).includes(age)) return `${clan?.name || 'This clan'} can’t start as ${age.label.toLowerCase()}.`;
+  if (!agesFor(clan, data).includes(age)) return `${clan?.name || 'This clan'} can't start as ${age.label.toLowerCase()}.`;
   if (!generationsFor(age, clan).includes(num(d.generation))) return 'Choose a generation.';
   return null;
 }
@@ -365,10 +365,10 @@ export function predatorError(d, data) {
   const blocked = predatorStatus(p, d, data);
   if (blocked) return `${p.name}: ${blocked.toLowerCase()}.`;
   const sp = predatorSpecialty(d, data);
-  if (!sp) return 'Choose the predator type’s specialty.';
+  if (!sp) return "Choose the predator type's specialty.";
   if (sp.keep && !sp.name) return `Name the ${sp.skill} specialty (${sp.hint}).`;
   const discs = predatorDisciplines(p, d, data);
-  if (discs.length && !discs.some((x) => x.name === d.predDiscipline && !x.reason)) return 'Choose the predator type’s Discipline dot.';
+  if (discs.length && !discs.some((x) => x.name === d.predDiscipline && !x.reason)) return "Choose the predator type's Discipline dot.";
   for (const [i, g] of p.grants.entries()) {
     if (g.choose && !g.choose[d.predChoose?.[i]]) return `Choose one: ${g.choose.map(grantLabel).join(' or ')}.`;
     if (g.distribute) {
@@ -377,8 +377,8 @@ export function predatorError(d, data) {
       if (total !== g.distribute) return `Share ${g.distribute} dots between ${g.label || g.among.join(' and ')} (${total} so far).`;
       for (const [name, dots] of Object.entries(split)) {
         const item = catalogItem(data, name);
-        if (!g.among.includes(name)) return `${name} isn’t one of this predator type’s choices.`;
-        if (num(dots) && item && (dots < item.dots[0] || dots > item.dots[1])) return `${name} can’t have ${dots} dot${dots === 1 ? '' : 's'}.`;
+        if (!g.among.includes(name)) return `${name} isn't one of this predator type's choices.`;
+        if (num(dots) && item && (dots < item.dots[0] || dots > item.dots[1])) return `${name} can't have ${dots} dot${dots === 1 ? '' : 's'}.`;
       }
     }
   }
@@ -576,9 +576,9 @@ export function advantageError(d, data) {
     if (!String(m.name || '').trim()) return 'Name every custom advantage and flaw.';
     if (m.custom) { if (!(num(m.dots) >= 1 && num(m.dots) <= 5)) return `${m.name} needs 1 to 5 dots.`; continue; }
     const item = catalogItem(data, m.name);
-    if (!item) return `${m.name} isn’t in the list any more. Remove it.`;
+    if (!item) return `${m.name} isn't in the list any more. Remove it.`;
     if (!!item.flaw !== !!m.flaw) return `${m.name} is a ${item.flaw ? 'flaw' : 'merit'}.`;
-    if (num(m.dots) < item.dots[0] || num(m.dots) > item.dots[1]) return `${m.name} can’t have ${m.dots} dot${m.dots === 1 ? '' : 's'}.`;
+    if (num(m.dots) < item.dots[0] || num(m.dots) > item.dots[1]) return `${m.name} can't have ${m.dots} dot${m.dots === 1 ? '' : 's'}.`;
     const why = advantageStatus(item, d, data, m);
     if (why) return `${m.name}: ${why.toLowerCase()}.`;
     if (item.noteRequired && !String(m.note || '').trim()) return `${m.name}: write ${item.noteRequired}.`;
@@ -598,10 +598,10 @@ export function thinBloodError(d, data) {
   if (merits.length < 1 || merits.length > 3) return 'Take one to three thin-blood merits.';
   if (flaws.length !== merits.length) return `Take as many thin-blood flaws as merits (${merits.length}).`;
   const all = [...data.thinBloodMerits.filter((x) => merits.includes(x.name)), ...data.thinBloodFlaws.filter((x) => flaws.includes(x.name))];
-  if (all.length !== merits.length + flaws.length) return 'Some thin-blood choices aren’t in the list any more.';
+  if (all.length !== merits.length + flaws.length) return "Some thin-blood choices aren't in the list any more.";
   for (const x of all) {
     const clash = x.excl && all.find((y) => y !== x && y.excl === x.excl);
-    if (clash) return `${x.name} and ${clash.name} can’t go together.`;
+    if (clash) return `${x.name} and ${clash.name} can't go together.`;
   }
   return null;
 }

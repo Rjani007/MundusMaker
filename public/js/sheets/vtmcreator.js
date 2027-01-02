@@ -50,7 +50,7 @@ function hurryBox(d, ctx) {
     return select;
   };
   return el('div', { class: 'choice-detail' }, el('strong', {}, 'In a hurry?'),
-    el('p', { class: 'small muted' }, 'Build a complete, legal vampire now, touchstones included. What you have chosen yourself stays, and every step stays open for changes.'),
+    el('p', { class: 'small muted' }, 'Makes a finished vampire around what you have already chosen. You can still change every step.'),
     el('div', { class: 'row' }, choice('quickAge', 'Age for the quick build', 'Any age', ctx.data.ages.map((a) => [a.key, a.label])),
       choice('quickLife', 'Former life for the quick build', 'Any former life', FORMER_LIVES.map((x) => [x, x])),
       el('button', { type: 'button', class: 'primary', onclick: () => buildForMe(d, ctx) }, '🎲 Build one for me')));
@@ -108,14 +108,14 @@ const clanStep = {
       ctx.update();
     };
     return el('div', {},
-      el('p', { class: 'small muted' }, 'Your clan decides the Disciplines you wake with, your bane and the compulsion your Beast drives you to. Caitiff have no clan; thin-bloods are barely Kindred at all.'),
+      el('p', { class: 'small muted' }, 'Your clan sets your Disciplines, your bane and your compulsion. Caitiff and thin-bloods belong to no clan.'),
       hurryBox(d, ctx),
       el('div', { class: 'wiz-card-actions' }, surprisePickButton(data.clans, pick)),
       el('div', { class: 'choice-grid v5-cards' }, data.clans.map((c) => el('button', {
         type: 'button', class: `choice-card${clan?.name === c.name ? ' selected' : ''}`, 'aria-pressed': String(clan?.name === c.name), onclick: () => pick(c),
       },
         el('strong', {}, c.name),
-        el('span', { class: 'small' }, c.disciplines.join(' · ') || c.note),
+        el('span', { class: 'small' }, c.disciplines.join(', ') || c.note),
         c.compulsion ? el('span', { class: 'muted small' }, `Compulsion: ${c.compulsion}`) : null))),
       clan ? el('div', { class: 'choice-detail' },
         el('strong', {}, clan.name), ' ',
@@ -137,7 +137,7 @@ const attributeStep = {
     const err = R.attributeError(d, ctx.data);
     const a = d.attributes;
     return el('div', {},
-      el('p', { class: 'small muted' }, 'One attribute at 4, three at 3, four at 2 and one at 1. Click your strongest first, then your weakest, then the three at 3: the rest fill in at 2. Click a rated attribute to clear it.'),
+      el('p', { class: 'small muted' }, 'One attribute at 4, three at 3, four at 2 and one at 1. Click your strongest first, then your weakest, then the three at 3. The rest fill in at 2. Click a rated attribute to clear it.'),
       pens, grid,
       el('div', { class: 'row v5-status' },
         el('span', { class: `small ${err ? 'muted' : 'v5-ok'}`, role: 'status' }, err || '✓ Spread complete'),
@@ -177,13 +177,13 @@ const skillStep = {
     const dists = Object.entries(data.skillDistributions);
     const pickDist = ([key]) => { if (d.skillDist !== key) { d.skillDist = key; fitSpread(d.skills, data.skillDistributions[key].spread); d.skillPen = null; } ctx.update(); };
     const wrap = el('div', {},
-      el('p', { class: 'small muted' }, 'Pick how widely your character learned, then place the dots: click a skill to give it the highlighted rating, click it again to clear it.'),
+      el('p', { class: 'small muted' }, 'Pick a spread, then place the dots. Click a skill to give it the highlighted rating, and again to clear it.'),
       el('div', { class: 'wiz-card-actions' }, surprisePickButton(dists, pickDist)),
       el('div', { class: 'v5-dists' }, dists.map((choice) => {
         const [key, dist] = choice;
         return el('button', { type: 'button', class: `choice-card${d.skillDist === key ? ' selected' : ''}`, 'aria-pressed': String(d.skillDist === key), onclick: () => pickDist(choice) },
           el('strong', {}, dist.label),
-          el('span', { class: 'small' }, Object.entries(dist.spread).sort((a, b) => b[0] - a[0]).map(([v, n]) => `${n} at ${v}`).join(' · ')));
+          el('span', { class: 'small' }, Object.entries(dist.spread).sort((a, b) => b[0] - a[0]).map(([v, n]) => `${n} at ${v}`).join(', ')));
       })));
     const spread = R.skillSpread(d, data);
     if (!spread) return wrap;
@@ -228,14 +228,14 @@ const ageStep = {
       ctx.update();
     };
     const wrap = el('div', {},
-      el('p', { class: 'small muted' }, 'How long have they been dead? Older Kindred start with more experience and thicker blood, but drift further from the mortal world.'),
+      el('p', { class: 'small muted' }, 'Older Kindred start with more XP and higher Blood Potency, and ancillae with less Humanity.'),
       el('div', { class: 'v5-dists' }, ages.map((a) => el('button', {
         type: 'button', class: `choice-card${age?.key === a.key ? ' selected' : ''}`, 'aria-pressed': String(age?.key === a.key), onclick: () => pickAge(a),
       },
         el('strong', {}, a.label),
         el('span', { class: 'small' }, a.embraced),
         el('span', { class: 'small muted' }, [`Generation ${R.generationsFor(a, clan).join(' or ')}`, `Blood Potency ${clan?.thinBlood ? 0 : a.bloodPotency}`,
-          a.xp ? `${a.xp} XP` : 'No XP', a.advantages ? `+${a.advantages} advantage and +${a.flaws} flaw dots` : '', a.humanity ? `Humanity ${signed(a.humanity)}` : ''].filter(Boolean).join(' · '))))));
+          a.xp ? `${a.xp} XP` : 'No XP', a.advantages ? `+${a.advantages} advantage and +${a.flaws} flaw dots` : '', a.humanity ? `Humanity ${signed(a.humanity)}` : ''].filter(Boolean).join(', '))))));
     if (clan?.thinBlood) wrap.append(el('p', { class: 'small muted' }, 'Thin-bloods are always childer, 14th to 16th generation, with Blood Potency 0.'));
     if (age) {
       const gens = R.generationsFor(age, clan);
@@ -245,7 +245,7 @@ const ageStep = {
         el('strong', {}, `Blood Potency ${bp}`),
         el('dl', { class: 'v5-bp' }, [['Blood Surge', fx.bloodSurge], ['Mend', fx.mendAmount], ['Power bonus', fx.powerBonus], ['Rouse re-roll', fx.rouseReroll], ['Bane severity', fx.baneSeverity], ['Feeding penalty', fx.feedingPenalty]]
           .map(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])),
-        el('p', { class: 'muted small' }, 'A Blood Leech predator type thickens the blood by one more dot.')));
+        el('p', { class: 'muted small' }, 'The Blood Leech predator type adds one more dot.')));
     }
     return wrap;
   },
@@ -278,7 +278,7 @@ function predatorDetail(d, ctx, p) {
   if (!discs.length) box.append(el('p', { class: 'small muted' }, 'Thin-bloods gain no Discipline from their predator type.'));
   else box.append(radios('Predator Discipline', discs.map((x) => ({ value: x.name, label: x.name, disabled: !!x.reason, note: x.reason })), d.predDiscipline,
     (v) => { d.predDiscipline = v; R.prunePowers(d, data); ctx.update(); }),
-  el('p', { class: 'small muted' }, 'One dot, and one power to go with it. It can deepen a clan Discipline or open one outside your clan.'));
+  el('p', { class: 'small muted' }, 'One dot and one power, in a clan Discipline or a new one.'));
   // advantages and flaws
   box.append(el('h4', {}, 'Advantages & flaws'));
   p.grants.forEach((g, i) => {
@@ -299,7 +299,7 @@ function predatorDetail(d, ctx, p) {
     } else box.append(el('div', { class: 'small' }, `• ${grantText(g)}`));
   });
   const fx = [p.humanity ? `Humanity ${signed(p.humanity)}` : '', p.bloodPotency && !R.thinBlooded(d, data) ? `Blood Potency +${p.bloodPotency}` : ''].filter(Boolean);
-  if (fx.length) box.append(el('h4', {}, 'Also'), el('div', { class: 'small' }, fx.join(' · ')));
+  if (fx.length) box.append(el('h4', {}, 'Also'), el('div', { class: 'small' }, fx.join(', ')));
   return box;
 }
 
@@ -320,7 +320,7 @@ const predatorStep = {
     };
     const usable = data.predatorTypes.filter((p) => !R.predatorStatus(p, d, data));
     const wrap = el('div', {},
-      el('p', { class: 'small muted' }, 'How your character feeds. It adds a specialty, a Discipline dot and some advantages and flaws, and can move Humanity. All of it goes onto the sheet for you.'),
+      el('p', { class: 'small muted' }, 'How your character feeds. It gives a specialty, a Discipline dot, some advantages and flaws, and sometimes changes Humanity. All of it is added to the sheet.'),
       el('div', { class: 'wiz-card-actions' }, surprisePickButton(usable, pick)));
     if (R.predatorOptional(d, data)) {
       wrap.append(el('button', { type: 'button', class: `choice-card v5-skip${d.predator === 'none' ? ' selected' : ''}`, 'aria-pressed': String(d.predator === 'none'),
@@ -335,7 +335,7 @@ const predatorStep = {
           el('span', { class: 'row' }, el('strong', {}, p.name), srcTag(data, p.source)),
           el('span', { class: 'small' }, specText(p)),
           el('span', { class: 'small' }, discText(p)),
-          el('span', { class: 'small muted' }, [...p.grants.map(grantText), p.humanity ? `Humanity ${signed(p.humanity)}` : '', p.bloodPotency ? `Blood Potency +${p.bloodPotency}` : ''].filter(Boolean).join(' · ')),
+          el('span', { class: 'small muted' }, [...p.grants.map(grantText), p.humanity ? `Humanity ${signed(p.humanity)}` : '', p.bloodPotency ? `Blood Potency +${p.bloodPotency}` : ''].filter(Boolean).join(', ')),
           why ? el('span', { class: 'v5-why' }, why) : null);
       })));
     }
@@ -367,9 +367,9 @@ const thinBloodStep = {
     }));
     const err = R.thinBloodError(d, data);
     return el('div', {},
-      el('p', { class: 'small muted' }, 'Thin blood is half-mortal. Take one to three thin-blood merits and the same number of thin-blood flaws. They cost no dots. Thin-blood Alchemist opens Thin-Blood Alchemy; Discipline Affinity gives one dot of another Discipline.'),
-      el('h3', {}, `Merits · ${d.thinMerits.length} of 1–3`), list(data.thinBloodMerits, d.thinMerits, 'm:'),
-      el('h3', {}, `Flaws · ${d.thinFlaws.length} of ${d.thinMerits.length || '1–3'}`), list(data.thinBloodFlaws, d.thinFlaws, 'f:'),
+      el('p', { class: 'small muted' }, 'Take one to three thin-blood merits and the same number of thin-blood flaws. They cost no dots. Thin-blood Alchemist opens Thin-Blood Alchemy, and Discipline Affinity gives one dot of another Discipline.'),
+      el('h3', {}, `Merits (${d.thinMerits.length} of 1 to 3)`), list(data.thinBloodMerits, d.thinMerits, 'm:'),
+      el('h3', {}, `Flaws (${d.thinFlaws.length} of ${d.thinMerits.length || '1 to 3'})`), list(data.thinBloodFlaws, d.thinFlaws, 'f:'),
       el('p', { class: `small ${err ? 'muted' : 'v5-ok'}`, role: 'status' }, err || '✓ Balanced'),
       wiki('https://vtm.paradoxwikis.com/Thin-blood', 'Read about thin-bloods ↗'));
   },
@@ -408,7 +408,7 @@ const disciplineStep = {
     R.prunePowers(d, data);
     const wrap = el('div', {});
     if (clan.thinBlood) {
-      wrap.append(el('p', { class: 'small muted' }, 'Thin-bloods wake with no Disciplines. Their thin-blood merits can grant them: Thin-blood Alchemist gives Thin-Blood Alchemy with one formula, Discipline Affinity one dot of another Discipline.'));
+      wrap.append(el('p', { class: 'small muted' }, 'Thin-bloods start with no Disciplines, but two of their merits give some. Thin-blood Alchemist gives Thin-Blood Alchemy with one formula, and Discipline Affinity gives one dot of another Discipline.'));
       if ((d.thinMerits || []).includes('Discipline Affinity')) {
         const options = data.disciplines.filter((x) => !x.thinBlood).map((x) => ({ value: x.name, label: x.name }));
         wrap.append(el('h3', {}, 'Discipline Affinity'), radios('Discipline Affinity', options, d.affinity, (v) => { d.affinity = v; R.prunePowers(d, data); ctx.update(); }));
@@ -416,8 +416,8 @@ const disciplineStep = {
     } else {
       const options = R.embraceDisciplines(d, data);
       wrap.append(el('p', { class: 'small muted' }, clan.caitiff
-        ? 'Caitiff have no clan Disciplines: choose any two. Two dots go into one and one dot into the other, with a power for every dot.'
-        : `Choose two of the ${clan.name}’s Disciplines: two dots in one, one dot in the other, and a power for every dot.`),
+        ? 'Caitiff have no clan Disciplines, so choose any two. Put two dots in one and one dot in the other. Each dot gives a power.'
+        : `Choose two of the ${clan.name}'s Disciplines. Put two dots in one and one dot in the other. Each dot gives a power.`),
       el('h3', {}, 'Two dots'), radios('Discipline with two dots', options.map((n) => ({ value: n, label: n })), d.discPrimary,
         (v) => { if (d.discSecondary === v) d.discSecondary = d.discPrimary || ''; d.discPrimary = v; R.prunePowers(d, data); ctx.update(); }),
       el('h3', {}, 'One dot'), radios('Discipline with one dot', options.map((n) => ({ value: n, label: n, disabled: n === d.discPrimary })), d.discSecondary,
@@ -535,7 +535,7 @@ const advantageStep = {
     kinds.value = browse.kind;
     draw();
     wrap.append(el('h3', {}, 'Choose'), el('div', { class: 'row choice-filters' }, search, cats, kinds), list,
-      el('p', { class: 'small muted' }, 'Names and dot costs only: read what each one does in your book or on the ', wiki('https://vtm.paradoxwikis.com/Merits_and_Flaws', 'wiki ↗'), '. Loresheets, Allies and other repeatable ones can be added more than once.'));
+      el('p', { class: 'small muted' }, 'Only names and dot costs are listed. Look up what each one does in your book or on the ', wiki('https://vtm.paradoxwikis.com/Merits_and_Flaws', 'wiki ↗'), '. Loresheets, Allies and other repeatable ones can be added more than once.'));
     return wrap;
   },
   validate: (d, ctx) => R.advantageError(d, ctx.data),
@@ -551,14 +551,14 @@ const convictionStep = {
       list.replaceChildren(...d.convictions.map((c, i) => el('div', { class: 'card v5-conviction' },
         el('div', { class: 'row' }, el('strong', { class: 'small' }, `Conviction ${i + 1}`), el('span', { class: 'spacer' }),
           d.convictions.length > 1 ? el('button', { type: 'button', class: 'ghost danger small', onclick: () => { d.convictions.splice(i, 1); redraw(); } }, '✕ Remove') : null),
-        field('What they still believe', el('input', { value: c.text || '', placeholder: 'e.g. Never harm a child', oninput: (ev) => { c.text = ev.target.value; } })),
+        field('What they believe', el('input', { value: c.text || '', placeholder: 'e.g. Never harm a child', oninput: (ev) => { c.text = ev.target.value; } })),
         el('div', { class: 'row v5-touchstone' },
-          field('Touchstone: the living mortal who stands for it', el('input', { value: c.touchstone || '', placeholder: 'e.g. Maya, my niece', oninput: (ev) => { c.touchstone = ev.target.value; } })),
+          field('Touchstone (a living mortal)', el('input', { value: c.touchstone || '', placeholder: 'e.g. Denise, my niece', oninput: (ev) => { c.touchstone = ev.target.value; } })),
           field('Who they are to you', el('input', { value: c.desc || '', placeholder: 'Optional', oninput: (ev) => { c.desc = ev.target.value; } }))))),
       d.convictions.length < 3 ? el('button', { type: 'button', class: 'ghost small', onclick: () => { d.convictions.push({ text: '', touchstone: '', desc: '' }); redraw(); } }, '+ Add a conviction') : '');
     };
     redraw();
-    return el('div', {}, el('p', { class: 'small muted' }, 'One to three convictions, each tied to a touchstone: a living mortal who embodies it. Losing a touchstone costs Humanity, so choose people the story can reach.'), list);
+    return el('div', {}, el('p', { class: 'small muted' }, 'One to three convictions, each with a living mortal as its touchstone. Choose people who can turn up in play.'), list);
   },
   validate: (d) => R.convictionError(d),
 };
@@ -583,13 +583,13 @@ const identityStep = {
         field('Date of birth', input(d, 'dateOfBirth')), field('Date of death', input(d, 'dateOfDeath'))),
       sects,
       field('Appearance', area(d, 'appearance', 'What people see', 2)),
-      field('Distinguishing features', area(d, 'features', 'Scars, tattoos, a voice, a smell', 2)),
-      field('History', area(d, 'history', 'Their life, and their death', 4)),
+      field('Distinguishing features', area(d, 'features', 'Scars, tattoos, an accent', 2)),
+      field('History', area(d, 'history', 'Who they were and how they died', 4)),
       el('h3', {}, 'Clan bane'),
       bane ? el('p', { class: 'small muted' }, bane) : el('div', {},
         el('p', { class: 'small muted' }, `MundusMaker doesn't include the bane's text. Copy it from your book or the wiki${clan?.compulsion ? `; your compulsion, ${clan.compulsion}, is added on its own line` : ''}. `, clan ? wiki(clan.wikiUrl, `${clan.name} ↗`) : null),
-        field('Clan bane', area(d, 'bane', 'Paste your clan’s bane', 3))),
-      field('Chronicle tenets', area(d, 'tenets', 'The chronicle’s tenets, if your Storyteller set any', 2)),
+        field('Clan bane', area(d, 'bane', "Paste your clan's bane", 3))),
+      field('Chronicle tenets', area(d, 'tenets', "The chronicle's tenets, if your Storyteller set any", 2)),
       field('Notes', area(d, 'notes', 'Anything else', 3)));
   },
   validate: (d) => (String(d.name || '').trim() ? null : 'Give the character a name.'),
@@ -602,9 +602,9 @@ const reviewStep = {
     const wrap = el('div', {});
     if (issues.length) wrap.append(el('div', { class: 'notice warn' }, el('strong', {}, 'Still to do'), el('ul', {}, issues.map(([step, msg]) => el('li', {}, `${step}: ${msg}`)))));
     else wrap.append(el('div', { class: 'notice' }, 'Everything checks out. Create the character to add the sheet to your world; it stays editable there.'));
-    if (d.auto) wrap.append(el('div', { class: 'row' }, el('button', { type: 'button', class: 'ghost small', onclick: () => buildForMe(d, ctx) }, '🎲 Build another'), el('span', { class: 'small muted' }, 'A different vampire. What you chose yourself stays.')));
+    if (d.auto) wrap.append(el('div', { class: 'row' }, el('button', { type: 'button', class: 'ghost small', onclick: () => buildForMe(d, ctx) }, '🎲 Build another'), el('span', { class: 'small muted' }, 'Makes a different vampire around your own choices.')));
     const age = R.ageOf(d, data);
-    if (age?.xp) wrap.append(el('p', { class: 'small' }, `As ${/^[aeiou]/i.test(age.label) ? 'an' : 'a'} ${age.label.toLowerCase()} they start with ${age.xp} XP. Spend it from the sheet editor’s Spend XP panel, which checks the costs and records each purchase.`));
+    if (age?.xp) wrap.append(el('p', { class: 'small' }, `As ${/^[aeiou]/i.test(age.label) ? 'an' : 'a'} ${age.label.toLowerCase()} they start with ${age.xp} XP. Spend it from the sheet editor's Spend XP panel, which checks the costs and records each purchase.`));
     try {
       const sheet = R.buildCharacter(d, data);
       const preview = el('div', { class: 'v5-preview', inert: '' });
@@ -619,16 +619,16 @@ const reviewStep = {
 };
 
 export const wizard = {
-  intro: 'Build a V5 vampire the way the corebook does it, with the Players Guide’s options: clan, attributes, skills, age, how you hunt, Disciplines and powers, merits and flaws, convictions. Every rule is checked as you go, and the predator type is applied for you. The app carries names and costs only; descriptions stay in your books, one link away.',
+  intro: 'Make a vampire with the V5 corebook and Players Guide rules. The numbers are checked as you go, and the predator type is applied for you. Only names and costs are listed here, so keep your book or the wiki at hand.',
   summary(d, data) {
     tidy(d);
     const clan = R.clanOf(d, data), age = R.ageOf(d, data);
     const p = d.predator === 'none' ? null : R.predatorOf(d, data);
     const a = d.attributes || {}, b = R.advantageBudget(d, data), plan = R.disciplinePlan(d, data);
-    const line = [clan?.name, age && `${age.label}, ${d.generation}th gen.`, p?.name || (d.predator === 'none' ? 'no predator type' : '')].filter(Boolean).join(' · ');
+    const line = [clan?.name, age && `${age.label}, ${d.generation}th gen.`, p?.name || (d.predator === 'none' ? 'no predator type' : '')].filter(Boolean).join(', ');
     return el('div', {},
       el('div', { class: 'creator-kicker' }, 'YOUR KINDRED'),
-      el('h2', {}, d.name || 'Not yet Embraced'),
+      el('h2', {}, d.name || 'Not yet named'),
       el('p', { class: 'muted small' }, line || 'Your choices appear here.'),
       el('div', { class: 'creator-ability-summary v5-attrs' }, R.ALL_ATTRS.map((k) => el('div', {},
         el('span', { class: 'muted small' }, R.cap(k).slice(0, 3).toUpperCase()), el('strong', {}, a[k] || '–')))),

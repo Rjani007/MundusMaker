@@ -230,7 +230,7 @@ test('age sets generation, Blood Potency, XP and the advantage budget', async ()
   assert.deepEqual(R.generationsFor(R.ageOf(thin, data), thinClan), [14, 15, 16]);
   assert.equal(R.defaultGeneration(R.ageOf(thin, data), thinClan), 14);
   assert.equal(R.ageError(thin, data), null);
-  assert.match(R.ageError({ ...thin, age: 'neonate', generation: 13 }, data), /can’t start as neonate/);
+  assert.match(R.ageError({ ...thin, age: 'neonate', generation: 13 }, data), /can't start as neonate/);
   assert.equal(R.bloodPotencyOf({ ...thin, predator: 'Blood Leech' }, data), 0, 'thin blood never thickens at creation');
 });
 
@@ -271,7 +271,7 @@ test('predator types: clan limits, Blood Potency, specialties and grants', async
   osiris.predDistribute[1] = { Enemy: 1, Stench: 1 };
   assert.equal(R.predatorError(osiris, data), null);
   osiris.predDistribute[1] = { Stench: 2 };
-  assert.match(R.predatorError(osiris, data), /Stench can’t have 2 dots/);
+  assert.match(R.predatorError(osiris, data), /Stench can't have 2 dots/);
 });
 
 test('a predator specialty in a skill with no dots becomes a dot instead', async () => {
@@ -423,7 +423,7 @@ test('thin-bloods: merits and flaws in equal numbers, Disciplines through merits
   assert.match(R.thinBloodError(thin, data), /as many thin-blood flaws as merits \(2\)/);
   thin.thinFlaws = ['Baby Teeth', 'Clan Curse'];
   assert.equal(R.thinBloodError(thin, data), null);
-  assert.match(R.thinBloodError({ ...thin, thinMerits: ['Lifelike', 'Day Drinker'], thinFlaws: ['Dead Flesh', 'Baby Teeth'] }, data), /Lifelike and Dead Flesh can’t go together/);
+  assert.match(R.thinBloodError({ ...thin, thinMerits: ['Lifelike', 'Day Drinker'], thinFlaws: ['Dead Flesh', 'Baby Teeth'] }, data), /Lifelike and Dead Flesh can't go together/);
 
   assert.equal(R.predatorDisciplines(data.predatorTypes[0], thin, data).length, 0, 'no predator Discipline');
   assert.match(R.disciplineError(thin, data), /Discipline Affinity merit gives/);

@@ -1,9 +1,9 @@
 {
   "_meta": {
-    "attribution": "Portions of the materials are the copyrights and trademarks of Paradox Interactive AB, and are used with permission. All rights reserved. For more information please visit worldofdarkness.com. This is an unofficial fan tool under the Dark Pack agreement; it bundles names and creation mechanics only — power descriptions are yours to fill in from your own books or the community wiki.",
+    "attribution": "Portions of the materials are the copyrights and trademarks of Paradox Interactive AB, and are used with permission. All rights reserved. For more information please visit worldofdarkness.com. This is an unofficial fan tool under the Dark Pack agreement; it bundles names and creation mechanics only. Fill in power descriptions from your own books or the community wiki.",
     "wikiBase": "https://vtm.paradoxwikis.com/",
     "system": "Vampire: The Masquerade 5th Edition",
-    "note": "Names, levels, dot costs and creation restrictions only. No rules text, power descriptions, dice pools or Rouse costs: those stay in the books."
+    "note": "Names, levels, dot costs and creation restrictions only. No rules text, power descriptions, dice pools or Rouse costs."
   },
   "sources": { "Core": "Corebook", "PG": "Players Guide", "LSRR": "Let the Streets Run Red" },
   "attributes": {

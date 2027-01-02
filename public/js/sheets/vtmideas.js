@@ -28,32 +28,32 @@ export const OPEN_SPECIALTIES = {
 
 /** [the conviction, the mortal who stands for it, a word about them]. */
 export const CONVICTIONS = [
-  ['Never harm a child', 'my niece', 'Still saves me a seat at her recitals.'],
-  ['Never leave someone to die alone', 'a hospice nurse', 'Sat with my mother at the end.'],
-  ['Never kill someone who has given up', 'a retired boxing coach', 'Taught me when to stop.'],
-  ['Always pay what I owe', 'a pawnbroker', 'Once gave me a month I had not earned.'],
-  ['Never lie to someone who trusts me', 'my old sponsor', 'Picks up the phone at any hour.'],
-  ['Protect those who cannot fight back', 'a shelter volunteer', 'Knows every name on the block.'],
-  ['Never turn away someone who asks for help', 'a street medic', 'Stitched me up twice and never asked.'],
+  ['Never harm a child', 'my niece', 'Thinks I work nights.'],
+  ['Never leave someone to die alone', 'a hospice nurse', 'Looked after my mother.'],
+  ['Never kill someone who has given up', 'a retired boxing coach', 'Trained me for six years.'],
+  ['Always pay what I owe', 'a pawnbroker', 'Let me pay a month late.'],
+  ['Never lie to someone who trusts me', 'my old sponsor', 'Still calls on Sundays.'],
+  ['Protect those who cannot fight back', 'a shelter volunteer', 'Runs the kitchen on Tuesdays.'],
+  ['Never turn away someone who asks for help', 'a street medic', 'Stitched me up twice.'],
   ['Never use the Blood to make someone love me', 'the person I nearly married', 'Thinks I moved away.'],
-  ['Never take more than they can spare', 'a corner grocer', 'Lets the whole street pay next week.'],
-  ['Punish those who prey on the helpless', 'a public defender', 'Takes the cases nobody else will.'],
-  ['Keep every promise made to the dead', 'my best friend’s daughter', 'Has the same laugh.'],
-  ['Never destroy something beautiful', 'a mural painter', 'Repaints the same wall every spring.'],
+  ['Never take more than they can spare', 'a corner grocer', 'Gives half the street credit.'],
+  ['Punish those who prey on the helpless', 'a public defender', 'Got my brother off once.'],
+  ['Keep every promise made to the dead', "my best friend's daughter", 'Starts college in the fall.'],
+  ['Never destroy something beautiful', 'a mural painter', 'Did the wall by the bus depot.'],
   ['Never let an innocent take the blame', 'a local reporter', 'Still looking into how I vanished.'],
-  ['Never strike first', 'my old teacher', 'Expected better of me, and still does.'],
-  ['Never serve a bully', 'a union organizer', 'Got fired twice for being right.'],
-  ['Always give a fair warning', 'a night bus driver', 'Waves whenever I walk past.'],
+  ['Never strike first', 'my old teacher', 'Taught me history.'],
+  ['Never serve a bully', 'a union organizer', 'Has been fired from three jobs.'],
+  ['Always give a fair warning', 'a night bus driver', 'Drives the last number 9.'],
 ];
 
-export const AMBITIONS = ['To hold a domain of my own', 'To learn who owns my sire', 'To be owed a favor by the Prince', 'To buy back my childhood home', 'To learn who wanted me dead', 'To be free of my sire’s debts',
-  'To build a haven nobody can take', 'To guard my family, unseen', 'To finish what death cut short', 'To outlast everyone who laughed'];
-export const DESIRES = ['To hear a familiar voice tonight', 'A safe place to feed', 'To settle a small debt', 'An invitation to Elysium', 'To know who followed me home', 'New papers and a new name',
-  'To see whether they kept my photo', 'To win back a little respect', 'To get out of a promise', 'One quiet night'];
+export const AMBITIONS = ['To hold a domain of my own', 'To learn who owns my sire', 'To be owed a favor by the Prince', 'To buy back my childhood home', 'To learn who wanted me dead', "To be free of my sire's debts",
+  'To own my haven outright', 'To keep my family safe', 'To finish the book I was writing', 'To get even with my old crew'];
+export const DESIRES = ['To call home', 'A safe place to feed', 'To settle a small debt', 'An invitation to Elysium', 'To know who followed me home', 'New papers',
+  'To see whether they kept my photo', 'To win back a little respect', 'To get out of a promise', 'A night off'];
 
-export const LOOKS = ['Dressed for the decade they died in', 'Never quite blinks', 'A face you forget the moment you look away', 'Immaculate shoes, frayed cuffs', 'Pale under good make-up', 'A voice far younger than the eyes',
-  'Still wears a wedding ring', 'Cold hands, always in pockets', 'A scar through one eyebrow that will never fade', 'Breathes only to speak', 'A sailor’s tattoo, gone blue with age', 'Stands too still in a crowd',
-  'Sunglasses after dark', 'One clouded eye', 'Two phones, one always face down', 'A nose broken more than once'];
+export const LOOKS = ['Dressed for the decade they died in', 'Forgets to blink', 'A plain face, hard to describe', 'Always in polished shoes', 'Pale under good make-up', 'An old-fashioned accent',
+  'Still wears a wedding ring', 'Keeps their hands in their pockets', 'A scar through one eyebrow', 'Breathes only to speak', 'A faded anchor tattoo', 'Stands very still',
+  'Sunglasses after dark', 'One clouded eye', 'Carries two phones', 'A crooked nose'];
 
 /** The sect most of a clan's Kindred would name. */
 export const SECTS = {
@@ -73,14 +73,14 @@ export const NOTES = {
   Contacts: ['a night nurse', 'a bored desk sergeant', 'a pawnbroker', 'a court clerk', 'a doorman', 'a tow truck driver'],
   Allies: ['old friends from the docks', 'a neighborhood watch', 'a motorcycle club', 'the staff of a night shelter'],
   Herd: ['a late-night book club', 'regulars at a bar', 'a support group', 'an overnight gym crowd'],
-  Mawla: ['my sire’s oldest friend', 'an elder who collects favors', 'the one who taught me to hunt'],
-  Retainers: ['a former student who asks no questions', 'a driver who owes me everything', 'a doorman who sees everything'],
+  Mawla: ["my sire's oldest friend", 'an elder who collects favors', 'the one who taught me to hunt'],
+  Retainers: ['a former student', 'a driver who owes me', 'the doorman of my building'],
   Influence: ['the port', 'the local press', 'the night court', 'a hospital board'], Status: ['known at Elysium', 'a useful go-between', 'trusted with small errands'],
-  Haven: ['a converted boathouse', 'the top floor of a closed hotel', 'a room behind a laundry', 'a dry cellar'], Mask: ['a dead cousin’s papers', 'a quiet consultant', 'someone who works nights'],
+  Haven: ['a converted boathouse', 'the top floor of a closed hotel', 'a room behind a laundry', 'a dry cellar'], Mask: ["a dead cousin's papers", 'a quiet consultant', 'someone who works nights'],
   Fame: ['a local stage name', 'a face from an old advertisement'], Linguistics: ['Spanish', 'Arabic', 'Tagalog', 'Polish', 'Cantonese', 'French'],
-  Enemy: ['a detective still on my case', 'a hunter with my photo', 'the brother of someone I hurt', 'a landlord with a long memory'],
+  Enemy: ['a detective still on my case', 'a hunter with my photo', 'the brother of someone I hurt', 'my old landlord'],
   Adversary: ['another childe of my sire', 'a Kindred I poached from', 'someone who wanted my place'],
-  'Dark Secret': ['I left a witness alive', 'I was at the fire', 'I took a victim’s name'],
+  'Dark Secret': ['I left a witness alive', 'I was at the fire', "I took a victim's name"],
   'Prey Exclusion': ['nurses', 'the homeless', 'parents', 'the devout'], 'Folkloric Bane': ['silver', 'garlic', 'rowan wood'], 'Folkloric Block': ['spilled salt', 'running water', 'church bells'],
   Addiction: ['alcohol', 'stimulants', 'painkillers'],
 };

@@ -5,7 +5,7 @@
 
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
-// syllable pools — roots are assembled, so the space is combinatorial
+// syllable pools: a root is put together from these
 const ONSETS = ['', 'b', 'br', 'c', 'cr', 'd', 'dr', 'f', 'fr', 'g', 'gl', 'gr', 'h', 'k', 'kr', 'l', 'm', 'n', 'p', 'r', 's', 'sk', 'st', 'sw', 't', 'th', 'tr', 'v', 'w', 'y'];
 const VOWELS = ['a', 'e', 'i', 'o', 'u', 'ae', 'ai', 'ea', 'ie', 'oa', 'ou', 'y'];
 const MIDS = ['d', 'l', 'ld', 'm', 'n', 'nd', 'r', 'rd', 'rr', 's', 'st', 'th', 'v'];

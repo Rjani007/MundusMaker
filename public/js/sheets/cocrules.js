@@ -176,7 +176,7 @@ export function ageError(d, data) {
   const w = ageWork(d, data);
   if (!w.bracket) return 'Investigators start between 15 and 89 years old.';
   if (w.used !== w.need) return `Age ${d.age}: take ${w.need} points from ${w.pool.join(', ').replace(/, (?=[^,]*$)/, ' and ')} (${w.used} taken).`;
-  if (w.pool.some((k) => num(d.loss?.[k]) >= num(d.base?.[k]))) return 'A characteristic can’t be lowered to nothing. Share the loss out differently.';
+  if (w.pool.some((k) => num(d.loss?.[k]) >= num(d.base?.[k]))) return "A characteristic can't be lowered to nothing. Share the loss out differently.";
   if (w.rolled.length < w.checks) return `Roll the ${w.checks === 1 ? 'EDU improvement check' : `${w.checks} EDU improvement checks`} for age ${d.age}.`;
   if (!(num(d.luck) >= 1 && num(d.luck) <= 99)) return 'Roll or enter Luck.';
   return null;
@@ -262,7 +262,7 @@ export function occupationError(d, data) {
     return [...quickLeft(d, data).values()].some((n) => n) ? `Use each value once: ${data.quickSkills.occupation.join(', ')}.` : null;
   }
   if (credit < lo || credit > hi) return `Credit Rating must be from ${lo} to ${hi} for this occupation.`;
-  if (Object.values(d.occ || {}).some((v) => num(v) < 0)) return 'Skill points can’t be negative.';
+  if (Object.values(d.occ || {}).some((v) => num(v) < 0)) return "Skill points can't be negative.";
   const budget = occupationBudget(d, data), spent = occupationSpent(d);
   if (spent !== budget) return `Spend exactly ${budget} occupation points, Credit Rating included (${spent} so far).`;
   return overCap(d, data);
@@ -273,7 +273,7 @@ export function personalError(d, data) {
     const n = (d.boosts || []).length;
     return n === data.quickSkills.personal ? null : `Pick ${data.quickSkills.personal} other skills to raise by ${data.quickSkills.personalBonus} (${n} so far).`;
   }
-  if (Object.values(d.personal || {}).some((v) => num(v) < 0)) return 'Skill points can’t be negative.';
+  if (Object.values(d.personal || {}).some((v) => num(v) < 0)) return "Skill points can't be negative.";
   const budget = personalBudget(d, data), spent = personalSpent(d);
   return spent === budget ? overCap(d, data) : `Spend exactly ${budget} personal interest points (${spent} so far).`;
 }
